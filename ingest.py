@@ -15,6 +15,7 @@ import pandas as pd
 
 from app.embeddings import embed_text
 from app.ingest import extract_text, ingest_knowledge_base
+from app.preprocessing import load_slang_dict, normalize_comment, split_long_comment
 from app.vector_store import VectorStore
 
 logger = logging.getLogger(__name__)
@@ -30,6 +31,9 @@ COLLECTION_NAME = "social_media_sentiments"
 OPENSEARCH_DOCS_INDEX = "knowledge-base"
 CSV_PATH = os.getenv("CSV_PATH", "data/social_media_comments.csv")
 KNOWLEDGE_BASE_PATH = os.getenv("KNOWLEDGE_BASE_PATH", "knowledge-base")
+SLANG_DICT_PATH = os.getenv("SLANG_DICT_PATH", "data/slang_dict.json")
+# D-05: komentar lebih panjang dari ini dipecah per kalimat.
+COMMENT_CHUNK_MAX_CHARS = int(os.getenv("COMMENT_CHUNK_MAX_CHARS", "600"))
 
 
 # =====================================================================
@@ -129,44 +133,80 @@ def ingest_csv_to_opensearch(
 ) -> int:
     """
     Mengindeks seluruh data komentar CSV ke dalam OpenSearch k-NN vector index.
+
+    D-04: tiap komentar dinormalisasi dulu dengan kamus slang D-03
+    (app/preprocessing.py). Yang di-embedding adalah teks hasil
+    normalisasi, tapi yang disimpan/ditampilkan tetap teks asli,
+    supaya kutipan netizen tidak berubah bunyinya. Teks hasil
+    normalisasi disimpan di metadata["normalized_text"] agar mentah
+    vs hasil preprocessing bisa dibandingkan baris per baris.
+
+    D-05: komentar yang lebih panjang dari COMMENT_CHUNK_MAX_CHARS
+    dipecah per kalimat (app/preprocessing.split_long_comment).
+    Dokumen tunggal ber-id "comment-<id>", komentar yang terpecah
+    ber-id "comment-<id>--01", "--02", dst., dengan metadata
+    chunk_index/chunk_count.
     """
     if not os.path.exists(csv_path):
         logger.warning(f"File CSV tidak ditemukan di: {csv_path}")
         return 0
 
     df = pd.read_csv(csv_path)
+    slang_dict = load_slang_dict(SLANG_DICT_PATH)
+    logger.info(f"[OpenSearch] Kamus slang dimuat: {len(slang_dict)} istilah dari {SLANG_DICT_PATH}")
     vs = VectorStore(base_url=base_url, index_name=index_name)
     logger.info(f"[OpenSearch] Memastikan index '{index_name}' siap...")
     vs.ensure_index(index_name=index_name)
 
     ingested = 0
     for _, row in df.iterrows():
-        doc_id = f"comment-{row['id']}"
-        comment_text = str(row["comment"])
-        metadata = {
-            "id": int(row["id"]),
+        if pd.isna(row["comment"]) or not str(row["comment"]).strip():
+            logger.warning(f"Baris id {row.get('id')} kosong, dilewati.")
+            continue
+        comment_id = int(row["id"])
+        original_text = str(row["comment"])
+        base_metadata = {
+            "id": comment_id,
             "timestamp": str(row["timestamp"]),
             "platform": str(row["platform"]),
             "username": str(row["username"]),
             "sentiment": str(row["sentiment"]),
             "topic": str(row["topic"]),
             "likes": int(row["likes"]),
+            "preprocessed": True,
         }
+        chunks = split_long_comment(original_text, max_chars=COMMENT_CHUNK_MAX_CHARS)
 
-        try:
-            emb = embed_text(comment_text, base_url=ollama_url, model=EMBED_MODEL)
-            vs.index_document(
-                index_name=index_name,
-                doc_id=doc_id,
-                text=comment_text,
-                embedding=emb,
-                metadata=metadata,
+        for chunk_index, chunk_text in enumerate(chunks):
+            normalized = normalize_comment(chunk_text, slang_dict)
+            emb_text = normalized if normalized.strip() else chunk_text
+            if len(chunks) == 1:
+                doc_id = f"comment-{comment_id}"
+            else:
+                doc_id = f"comment-{comment_id}--{chunk_index + 1:02d}"
+            metadata = dict(base_metadata)
+            metadata.update(
+                {
+                    "normalized_text": normalized,
+                    "chunk_index": chunk_index,
+                    "chunk_count": len(chunks),
+                }
             )
-            ingested += 1
-        except Exception as e:
-            logger.error(f"[OpenSearch] Gagal mengindeks comment id {row['id']}: {e}")
 
-    logger.info(f"[OpenSearch] Sukses mengindeks {ingested} komentar ke index '{index_name}'.")
+            try:
+                emb = embed_text(emb_text, base_url=ollama_url, model=EMBED_MODEL)
+                vs.index_document(
+                    index_name=index_name,
+                    doc_id=doc_id,
+                    text=chunk_text,
+                    embedding=emb,
+                    metadata=metadata,
+                )
+                ingested += 1
+            except Exception as e:
+                logger.error(f"[OpenSearch] Gagal mengindeks {doc_id}: {e}")
+
+    logger.info(f"[OpenSearch] Sukses mengindeks {ingested} dokumen komentar ke index '{index_name}'.")
     return ingested
 
 
@@ -188,6 +228,11 @@ def main():
         default=CSV_PATH,
         help="File path CSV dataset",
     )
+    parser.add_argument(
+        "--csv-only",
+        action="store_true",
+        help="Hanya ingest CSV, lewati knowledge base (D-06)",
+    )
     args = parser.parse_args()
 
     total_kb = 0
@@ -195,15 +240,16 @@ def main():
 
     if args.target in ("opensearch", "all"):
         logger.info("=== Menjalankan Ingestion OpenSearch ===")
-        try:
-            total_kb = ingest_knowledge_base(
-                kb_path=args.kb_dir,
-                base_url=OLLAMA_BASE_URL,
-                embed_model=EMBED_MODEL,
-                index_name=OPENSEARCH_DOCS_INDEX,
-            )
-        except Exception as e:
-            logger.error(f"Error ingestion knowledge base ke OpenSearch: {e}")
+        if not args.csv_only:
+            try:
+                total_kb = ingest_knowledge_base(
+                    kb_path=args.kb_dir,
+                    base_url=OLLAMA_BASE_URL,
+                    embed_model=EMBED_MODEL,
+                    index_name=OPENSEARCH_DOCS_INDEX,
+                )
+            except Exception as e:
+                logger.error(f"Error ingestion knowledge base ke OpenSearch: {e}")
 
         try:
             total_csv = ingest_csv_to_opensearch(
