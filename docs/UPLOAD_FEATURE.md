@@ -1,6 +1,6 @@
 # Fitur Upload File S.O.N.A.R
 
-Fitur upload memungkinkan pengguna mengunggah dokumen **SOP** (`.md`, `.pdf`, `.txt`) maupun **dataset komentar media sosial** (`.csv`) langsung melalui endpoint FastAPI (`POST /api/upload`) atau dashboard Streamlit (`app.py`), lalu langsung masuk ke pipeline ingest OpenSearch tanpa perlu menjalankan perintah ingest manual dari terminal.
+Fitur upload memungkinkan pengguna mengunggah dokumen **SOP** (`.md`, `.pdf`, `.txt`) maupun **dataset komentar media sosial** (`.csv`) langsung melalui halaman web S.O.N.A.R (`GET /upload`), endpoint FastAPI (`POST /api/upload`), atau dashboard Streamlit (`app.py`), lalu langsung masuk ke pipeline ingest OpenSearch tanpa perlu menjalankan perintah ingest manual dari terminal.
 
 ---
 
@@ -17,6 +17,7 @@ Fitur upload memungkinkan pengguna mengunggah dokumen **SOP** (`.md`, `.pdf`, `.
 - **Header wajib CSV:** file `.csv` wajib memiliki 8 kolom berikut:
   `id`, `comment`, `timestamp`, `platform`, `username`, `sentiment`, `topic`, `likes`.
   Jika salah satu kolom wajib hilang atau CSV tidak dapat dibaca, upload ditolak dengan **HTTP 400** (dan file tidak disimpan ke `data/uploads/`).
+- **Format timestamp CSV:** kolom `timestamp` memakai format tanggal `YYYY-MM-DD` (misalnya `2026-12-15`), mengikuti mapping index `social-media-sentiments`. Timestamp yang menyertakan jam dengan pemisah spasi, misalnya `2026-12-15 09:20:00`, gagal diindeks dan dilaporkan pada `failed_rows`.
 - **Toleransi error per baris CSV:** jika ada satu atau beberapa baris CSV yang bermasalah (misalnya `comment` kosong, `id`/`likes` bukan angka, atau gagal saat embedding/indexing), baris lain tetap diproses dan masuk ke OpenSearch. Detail baris yang gagal dikembalikan pada field `failed_rows` di response JSON.
 - **Tidak menghapus index lama:** proses ingest selalu bersifat *upsert* berdasarkan `doc_id` tanpa menghapus index atau data yang sudah ada.
 
@@ -106,3 +107,22 @@ streamlit run app.py
 2. Pilih file `.md`, `.pdf`, `.txt`, atau `.csv` pada komponen *file uploader*.
 3. Klik tombol **Upload & Ingest ke OpenSearch**.
 4. Setelah selesai, ringkasan hasil upload akan ditampilkan langsung di sidebar (nama file, jenis file, index tujuan, jumlah dokumen dan chunk yang masuk, perubahan count index, `doc_id_prefix` untuk CSV, serta daftar `failed_rows` jika ada). Jika terjadi error (misalnya ekstensi ditolak atau kolom CSV tidak lengkap), pesan error dari API ditampilkan apa adanya.
+
+---
+
+## 5. Cara Pakai UI Web S.O.N.A.R (`GET /upload`)
+
+Halaman upload adalah HTML inline di `app/main.py` (proyek tidak memakai Jinja2/templates) dan mengikuti gaya visual gelap UI chat. Aksesnya tersedia dari:
+
+1. Menu **Upload Dokumen** di sidebar UI chat (`http://localhost:8000/`), sejajar dengan menu Data Operasional.
+2. Ikon paperclip pada kotak input chat.
+3. Alamat langsung `http://localhost:8000/upload`.
+
+### Langkah di UI web
+
+1. Buka halaman **Upload Dokumen**.
+2. Klik area upload untuk memilih file, atau seret file ke area tersebut. Format yang diterima adalah `.md`, `.txt`, `.pdf` untuk SOP dan `.csv` untuk dataset komentar, maksimal 10 MB.
+3. Periksa nama dan ukuran file yang tampil, lalu klik **Upload & Ingest ke OpenSearch**.
+4. Halaman mengirim file sebagai `multipart/form-data` dengan field `file` ke endpoint lama `POST /api/upload`; perilaku validasi dan pipeline ingest endpoint tidak berubah.
+5. Jika berhasil, halaman menampilkan nama file, jenis file, index tujuan, jumlah dokumen dan chunk yang terindeks, perubahan jumlah index, lokasi file tersimpan, serta `doc_id_prefix` untuk CSV. Baris CSV yang gagal, bila ada, ditampilkan dari `failed_rows`.
+6. Jika gagal, pesan `detail` dari API ditampilkan apa adanya di halaman, misalnya untuk ekstensi yang tidak didukung, file kosong, file melebihi 10 MB, atau kolom wajib CSV yang hilang.

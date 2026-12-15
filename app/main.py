@@ -21,6 +21,7 @@ from app.preprocessing import load_slang_dict, normalize_comment
 from psycopg.rows import dict_row
 
 from app.db import get_connection, get_write_connection
+from app.agent import DEFAULT_MAX_TOOL_ROUNDS, SYSTEM_PROMPT_AGENT, build_agent
 
 logger = logging.getLogger(__name__)
 # Fase 2a: log rute router harus terlihat di docker logs (root logger
@@ -125,6 +126,30 @@ class ChatResponse(BaseModel):
     response: str
     model: str
     done: bool = True
+
+
+class AgentChatRequest(BaseModel):
+    """Kontrak endpoint agent M24.
+
+    Retrieval tool sengaja tidak bisa diturunkan per-request: tool selalu
+    memakai hybrid + reranking + normalisasi query seperti jalur chat final.
+    """
+
+    message: Optional[str] = Field(default=None, description="Pesan atau pertanyaan dari pengguna")
+    messages: Optional[List[MessageItem]] = Field(default=None, description="Daftar pesan percakapan")
+    history: Optional[List[MessageItem]] = Field(default=[], description="Riwayat percakapan sebelumnya")
+    temperature: Optional[float] = Field(default=0.2, ge=0.0, le=1.0, description="Kreativitas model LLM")
+    model: Optional[str] = Field(default=None, description="Nama model Ollama yang dipilih pengguna")
+
+
+class AgentChatResponse(BaseModel):
+    response: str
+    model: str
+    done: bool = True
+    called_tools: List[str] = Field(default_factory=list)
+    tool_rounds: int = 0
+    force_answer_used: bool = False
+    tool_events: List[dict] = Field(default_factory=list)
 
 
 class SearchQueryRequest(BaseModel):
@@ -542,6 +567,91 @@ async def chat_endpoint(payload: ChatRequest):
         )
 
 
+@app.post("/api/agent/chat", response_model=AgentChatResponse, tags=["Agent"])
+def agent_chat_endpoint(payload: AgentChatRequest):
+    """Chat agent LangGraph M24 dengan satu tool: cari_sop_insiden.
+
+    Endpoint ini terpisah dari /api/chat dan /api/chat/stream supaya
+    perilaku agent bisa dibandingkan berdampingan dengan jalur lama.
+    Fungsi sync (bukan async) supaya FastAPI menjalankannya di threadpool;
+    graph berisi panggilan Ollama + reranking CPU yang blocking.
+    """
+    if not payload.message and not payload.messages:
+        raise HTTPException(status_code=400, detail="messages kosong")
+    if payload.messages is not None and len(payload.messages) == 0 and not payload.message:
+        raise HTTPException(status_code=400, detail="messages kosong")
+
+    selected_model = payload.model or OLLAMA_MODEL
+    messages = [{"role": "system", "content": SYSTEM_PROMPT_AGENT}]
+    if payload.history:
+        for item in payload.history:
+            messages.append({"role": item.role, "content": item.content})
+    if payload.messages:
+        for item in payload.messages:
+            messages.append({"role": item.role, "content": item.content})
+    elif payload.message:
+        messages.append({"role": "user", "content": payload.message})
+
+    agent = build_agent(
+        ollama_base_url=OLLAMA_BASE_URL,
+        model=selected_model,
+        retrieve_context=retrieve_relevant_context,
+        format_context=_format_rag_context,
+        temperature=payload.temperature if payload.temperature is not None else 0.2,
+        max_tokens=CHAT_MAX_TOKENS,
+        timeout=CHAT_TIMEOUT,
+        max_tool_rounds=DEFAULT_MAX_TOOL_ROUNDS,
+    )
+
+    try:
+        final_state = agent.invoke(
+            {
+                "messages": messages,
+                "tool_rounds": 0,
+                "called_tools": [],
+                "tool_events": [],
+                "force_answer_used": False,
+            },
+            config={
+                "recursion_limit": max(10, DEFAULT_MAX_TOOL_ROUNDS * 3 + 5),
+            },
+        )
+    except httpx.RequestError as e:
+        raise HTTPException(
+            status_code=503,
+            detail=f"Tidak dapat terhubung ke Ollama di {OLLAMA_BASE_URL}: {str(e)}",
+        )
+    except httpx.HTTPStatusError as e:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Ollama API error: {e.response.text}",
+        )
+
+    final_messages = final_state.get("messages") or []
+    reply = ""
+    for item in reversed(final_messages):
+        if item.get("role") == "assistant":
+            reply = str(item.get("content") or "").strip()
+            break
+
+    done = bool(reply)
+    if not reply:
+        reply = (
+            "Model tidak menghasilkan jawaban final untuk pertanyaan ini. "
+            "Silakan coba lagi atau gunakan jalur chat biasa."
+        )
+
+    return AgentChatResponse(
+        response=reply,
+        model=selected_model,
+        done=done,
+        called_tools=final_state.get("called_tools") or [],
+        tool_rounds=int(final_state.get("tool_rounds") or 0),
+        force_answer_used=bool(final_state.get("force_answer_used")),
+        tool_events=final_state.get("tool_events") or [],
+    )
+
+
 @app.post("/api/chat/stream", tags=["Chat"])
 @app.post("/chat/stream", tags=["Chat"])
 async def chat_stream_endpoint(payload: ChatRequest):
@@ -769,6 +879,313 @@ async def upload_file(file: UploadFile = File(...)):
 
 
 # ---------------------------------------------------------------------------
+# UI Upload Dokumen
+# ---------------------------------------------------------------------------
+# Halaman web sederhana untuk endpoint POST /api/upload yang sudah ada.
+# UI hanya mengirim multipart/form-data dengan field "file"; validasi dan
+# pipeline ingest tetap sepenuhnya ditangani endpoint tersebut.
+_UPLOAD_HTML = """<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>S.O.N.A.R — Upload Dokumen</title>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body {
+            background: #131314;
+            color: #e3e3e3;
+            font-family: 'Plus Jakarta Sans', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+            padding: 28px 20px 48px;
+        }
+        .container { max-width: 880px; margin: 0 auto; }
+        .brand { display: flex; align-items: center; gap: 10px; margin-bottom: 28px; }
+        .brand-mark {
+            width: 34px; height: 34px; border-radius: 9px;
+            background: linear-gradient(135deg, #4285f4 0%, #9b72cb 100%);
+            display: flex; align-items: center; justify-content: center;
+            color: #fff; font-weight: 800; box-shadow: 0 4px 14px rgba(66, 133, 244, 0.35);
+        }
+        .brand strong { display: block; font-size: 15px; color: #fff; }
+        .brand span { display: block; font-size: 11px; color: #9aa0a6; margin-top: 1px; }
+        nav { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 28px; }
+        nav a {
+            color: #c9d7f5; text-decoration: none; font-size: 13px; font-weight: 600;
+            border: 1px solid rgba(255,255,255,0.12); border-radius: 999px; padding: 7px 12px;
+            background: rgba(255,255,255,0.04);
+        }
+        nav a:hover { background: rgba(255,255,255,0.09); color: #fff; }
+        h1 { font-size: 30px; line-height: 1.2; margin-bottom: 10px; color: #fff; }
+        .desc { color: #b8bcc2; font-size: 15px; line-height: 1.65; max-width: 720px; margin-bottom: 24px; }
+        .card {
+            background: #1e1f20; border: 1px solid rgba(255,255,255,0.09);
+            border-radius: 18px; padding: 22px; box-shadow: 0 18px 50px rgba(0,0,0,0.22);
+        }
+        .dropzone {
+            display: flex; flex-direction: column; align-items: center; justify-content: center;
+            gap: 8px; min-height: 210px; padding: 28px 20px; text-align: center; cursor: pointer;
+            border: 1.5px dashed rgba(255,255,255,0.24); border-radius: 16px;
+            background: rgba(255,255,255,0.025); transition: border-color .18s, background .18s, transform .18s;
+        }
+        .dropzone:hover, .dropzone.dragover {
+            border-color: #4285f4; background: rgba(66,133,244,0.09); transform: translateY(-1px);
+        }
+        .upload-icon {
+            width: 52px; height: 52px; border-radius: 50%; display: flex; align-items: center; justify-content: center;
+            background: linear-gradient(135deg, rgba(66,133,244,.22), rgba(155,114,203,.22)); color: #a8c7fa;
+            margin-bottom: 4px;
+        }
+        .dropzone strong { font-size: 16px; color: #fff; }
+        #file-meta { color: #c9d7f5; font-size: 13.5px; font-weight: 600; overflow-wrap: anywhere; }
+        .hint { color: #9aa0a6; font-size: 12.5px; line-height: 1.55; }
+        input[type="file"] { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+        button[type="submit"] {
+            width: 100%; margin-top: 16px; padding: 13px 18px; border: 0; border-radius: 12px;
+            background: linear-gradient(135deg, #4285f4 0%, #7b61c9 100%); color: #fff;
+            font: inherit; font-size: 14.5px; font-weight: 700; cursor: pointer;
+            transition: opacity .18s, transform .18s;
+        }
+        button[type="submit"]:hover:not(:disabled) { transform: translateY(-1px); }
+        button[type="submit"]:disabled { opacity: .45; cursor: not-allowed; }
+        .status { margin-top: 16px; padding: 12px 14px; border-radius: 12px; font-size: 14px; line-height: 1.55; }
+        .status.loading { background: rgba(66,133,244,.13); border: 1px solid rgba(66,133,244,.45); color: #c9d7f5; }
+        .status.success { background: rgba(34,197,94,.12); border: 1px solid rgba(34,197,94,.45); color: #bbf7d0; }
+        .status.warning { background: rgba(245,158,11,.12); border: 1px solid rgba(245,158,11,.45); color: #fde68a; }
+        .status.error { background: rgba(234,67,53,.12); border: 1px solid rgba(234,67,53,.5); color: #fecaca; }
+        .result { margin-top: 18px; border-top: 1px solid rgba(255,255,255,0.09); padding-top: 8px; }
+        .result-row {
+            display: grid; grid-template-columns: 190px 1fr; gap: 16px;
+            padding: 10px 0; border-bottom: 1px solid rgba(255,255,255,0.06); font-size: 14px;
+        }
+        .result-row dt { color: #9aa0a6; }
+        .result-row dd { color: #fff; font-weight: 600; overflow-wrap: anywhere; }
+        .failed { margin-top: 18px; }
+        .failed h2 { font-size: 16px; margin-bottom: 10px; color: #fde68a; }
+        .failed pre {
+            white-space: pre-wrap; overflow-wrap: anywhere; background: #131314;
+            border: 1px solid rgba(255,255,255,0.1); border-radius: 12px; padding: 14px;
+            color: #e3e3e3; font-size: 12.5px; line-height: 1.55; max-height: 280px; overflow: auto;
+        }
+        .info-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 16px; }
+        .info-card { background: #1a1b1c; border: 1px solid rgba(255,255,255,0.08); border-radius: 16px; padding: 18px; }
+        .info-card h2 { font-size: 16px; color: #fff; margin-bottom: 8px; }
+        .info-card p { color: #b8bcc2; font-size: 13.5px; line-height: 1.65; }
+        code { color: #a8c7fa; overflow-wrap: anywhere; }
+        [hidden] { display: none !important; }
+        @media (max-width: 680px) {
+            body { padding: 20px 14px 36px; }
+            h1 { font-size: 25px; }
+            .card { padding: 16px; }
+            .info-grid { grid-template-columns: 1fr; }
+            .result-row { grid-template-columns: 1fr; gap: 3px; }
+        }
+    </style>
+</head>
+<body>
+    <main class="container">
+        <div class="brand">
+            <div class="brand-mark">S</div>
+            <div>
+                <strong>S.O.N.A.R AI</strong>
+                <span>Social Net Analyst</span>
+            </div>
+        </div>
+
+        <nav aria-label="Navigasi S.O.N.A.R">
+            <a href="/">Chat</a>
+            <a href="/upload" aria-current="page">Upload Dokumen</a>
+            <a href="/data-operasional">Data Operasional</a>
+            <a href="/docs" target="_blank" rel="noopener">Dokumentasi API (Swagger)</a>
+        </nav>
+
+        <h1>Upload Dokumen</h1>
+        <p class="desc">
+            Unggah SOP berformat <code>.md</code>, <code>.txt</code>, atau <code>.pdf</code> ke knowledge base,
+            atau dataset komentar berformat <code>.csv</code> ke index sentimen media sosial.
+            File langsung diproses dan diindeks ke OpenSearch, maksimal 10 MB.
+        </p>
+
+        <section class="card" aria-labelledby="upload-heading">
+            <h2 id="upload-heading" hidden>Form upload dokumen</h2>
+            <form id="upload-form">
+                <label class="dropzone" id="dropzone" for="file-input">
+                    <span class="upload-icon" aria-hidden="true">
+                        <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                            <polyline points="17 8 12 3 7 8"></polyline>
+                            <line x1="12" y1="3" x2="12" y2="15"></line>
+                        </svg>
+                    </span>
+                    <strong>Pilih file atau seret ke sini</strong>
+                    <span id="file-meta">Belum ada file dipilih</span>
+                    <span class="hint">SOP: .md, .txt, .pdf &nbsp;•&nbsp; Komentar: .csv &nbsp;•&nbsp; Maksimal 10 MB</span>
+                </label>
+                <input id="file-input" name="file" type="file" accept=".md,.txt,.pdf,.csv" required>
+                <button id="submit-button" type="submit" disabled>Upload &amp; Ingest ke OpenSearch</button>
+            </form>
+
+            <div id="status" class="status" role="status" aria-live="polite" hidden></div>
+
+            <dl id="result" class="result" hidden>
+                <div class="result-row"><dt>Nama file</dt><dd id="result-filename"></dd></div>
+                <div class="result-row"><dt>Jenis file</dt><dd id="result-file-type"></dd></div>
+                <div class="result-row"><dt>Index tujuan</dt><dd id="result-index"></dd></div>
+                <div class="result-row"><dt>Dokumen terindeks</dt><dd id="result-documents"></dd></div>
+                <div class="result-row"><dt>Chunk terindeks</dt><dd id="result-chunks"></dd></div>
+                <div class="result-row"><dt>Jumlah index</dt><dd id="result-count"></dd></div>
+                <div class="result-row" id="result-prefix-row" hidden><dt>Prefix ID dokumen</dt><dd id="result-prefix"></dd></div>
+                <div class="result-row"><dt>Lokasi tersimpan</dt><dd id="result-saved-path"></dd></div>
+            </dl>
+
+            <div id="failed" class="failed" hidden>
+                <h2>Baris CSV yang gagal diproses</h2>
+                <pre id="failed-rows"></pre>
+            </div>
+        </section>
+
+        <section class="info-grid" aria-label="Keterangan format upload">
+            <article class="info-card">
+                <h2>Dokumen SOP</h2>
+                <p>File <code>.md</code>, <code>.txt</code>, dan <code>.pdf</code> dipecah menjadi chunk per bagian lalu masuk ke index <code>knowledge-base</code> untuk dipakai sebagai referensi jawaban chat.</p>
+            </article>
+            <article class="info-card">
+                <h2>Dataset komentar CSV</h2>
+                <p>CSV wajib memiliki kolom <code>id</code>, <code>comment</code>, <code>timestamp</code>, <code>platform</code>, <code>username</code>, <code>sentiment</code>, <code>topic</code>, dan <code>likes</code>. Kolom <code>timestamp</code> memakai format <code>YYYY-MM-DD</code>. Komentar masuk ke index <code>social-media-sentiments</code>.</p>
+            </article>
+        </section>
+    </main>
+
+    <script>
+        const form = document.getElementById('upload-form');
+        const fileInput = document.getElementById('file-input');
+        const dropzone = document.getElementById('dropzone');
+        const fileMeta = document.getElementById('file-meta');
+        const submitButton = document.getElementById('submit-button');
+        const statusBox = document.getElementById('status');
+        const resultBox = document.getElementById('result');
+        const failedBox = document.getElementById('failed');
+        let selectedFile = null;
+
+        function formatBytes(bytes) {
+            if (bytes < 1024) return bytes + ' byte';
+            if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
+            return (bytes / (1024 * 1024)).toFixed(2) + ' MB';
+        }
+
+        function showStatus(kind, message) {
+            statusBox.className = 'status ' + kind;
+            statusBox.textContent = message;
+            statusBox.hidden = false;
+        }
+
+        function clearResult() {
+            statusBox.hidden = true;
+            resultBox.hidden = true;
+            failedBox.hidden = true;
+        }
+
+        function setFile(file) {
+            selectedFile = file || null;
+            clearResult();
+            if (!selectedFile) {
+                fileMeta.textContent = 'Belum ada file dipilih';
+                submitButton.disabled = true;
+                return;
+            }
+            fileMeta.textContent = selectedFile.name + ' • ' + formatBytes(selectedFile.size);
+            submitButton.disabled = false;
+        }
+
+        fileInput.addEventListener('change', () => setFile(fileInput.files[0]));
+
+        ['dragenter', 'dragover'].forEach((eventName) => {
+            dropzone.addEventListener(eventName, (event) => {
+                event.preventDefault();
+                dropzone.classList.add('dragover');
+            });
+        });
+        ['dragleave', 'drop'].forEach((eventName) => {
+            dropzone.addEventListener(eventName, (event) => {
+                event.preventDefault();
+                dropzone.classList.remove('dragover');
+            });
+        });
+        dropzone.addEventListener('drop', (event) => {
+            const file = event.dataTransfer.files[0];
+            if (file) setFile(file);
+        });
+
+        form.addEventListener('submit', async (event) => {
+            event.preventDefault();
+            if (!selectedFile) return;
+
+            clearResult();
+            submitButton.disabled = true;
+            submitButton.textContent = 'Mengunggah dan mengindeks...';
+            showStatus('loading', 'File sedang diunggah dan diproses. Embedding chunk dapat memerlukan beberapa saat, jangan tutup halaman ini.');
+
+            const formData = new FormData();
+            formData.append('file', selectedFile);
+
+            try {
+                const response = await fetch('/api/upload', {
+                    method: 'POST',
+                    body: formData
+                });
+                const payload = await response.json().catch(() => ({}));
+                if (!response.ok) {
+                    throw new Error(payload.detail || ('Upload gagal dengan status HTTP ' + response.status + '.'));
+                }
+
+                document.getElementById('result-filename').textContent = payload.filename || selectedFile.name;
+                document.getElementById('result-file-type').textContent = payload.file_type === 'csv' ? 'Dataset komentar CSV' : 'Dokumen SOP';
+                document.getElementById('result-index').textContent = payload.index_name || '-';
+                document.getElementById('result-documents').textContent = payload.documents_ingested;
+                document.getElementById('result-chunks').textContent = payload.chunks_ingested;
+                document.getElementById('result-count').textContent = payload.index_count_before + ' → ' + payload.index_count_after;
+                document.getElementById('result-saved-path').textContent = payload.saved_path || '-';
+
+                const prefixRow = document.getElementById('result-prefix-row');
+                if (payload.doc_id_prefix) {
+                    document.getElementById('result-prefix').textContent = payload.doc_id_prefix;
+                    prefixRow.hidden = false;
+                } else {
+                    prefixRow.hidden = true;
+                }
+
+                resultBox.hidden = false;
+                if (payload.status === 'success') {
+                    showStatus('success', 'Upload berhasil. File sudah diproses dan chunk-nya terindeks di OpenSearch.');
+                } else {
+                    showStatus('warning', 'Upload selesai, tetapi tidak ada chunk yang terindeks. Periksa isi file lalu coba lagi.');
+                }
+
+                if (Array.isArray(payload.failed_rows) && payload.failed_rows.length > 0) {
+                    document.getElementById('failed-rows').textContent = JSON.stringify(payload.failed_rows, null, 2);
+                    failedBox.hidden = false;
+                }
+            } catch (error) {
+                resultBox.hidden = true;
+                failedBox.hidden = true;
+                showStatus('error', error.message || 'Upload gagal. Periksa koneksi ke server lalu coba lagi.');
+            } finally {
+                submitButton.disabled = !selectedFile;
+                submitButton.textContent = 'Upload & Ingest ke OpenSearch';
+            }
+        });
+    </script>
+</body>
+</html>
+"""
+
+
+@app.get("/upload", response_class=HTMLResponse, tags=["Web UI"])
+async def upload_page():
+    """Halaman upload dokumen; form-nya memanggil POST /api/upload."""
+    return HTMLResponse(content=_UPLOAD_HTML)
+
+
+# ---------------------------------------------------------------------------
 # Modul 23 / M23 — Data Operasional PostgreSQL
 # ---------------------------------------------------------------------------
 # Data operasional (transaksional, berubah harian) dipisah dari knowledge
@@ -816,7 +1233,7 @@ _DATA_OPS_HTML = """<!DOCTYPE html>
     <div class="container">
         <h1>Data Operasional</h1>
         <p class="desc">Insiden dan komentar terklasifikasi (PostgreSQL). Data ini dipakai SQL tool (M25) dan agent (M24) — bukan knowledge base SOP.</p>
-        <nav><a href="/">Chat</a><a href="/docs" target="_blank">Dokumentasi API (Swagger)</a></nav>
+        <nav><a href="/">Chat</a><a href="/upload">Upload Dokumen</a><a href="/docs" target="_blank">Dokumentasi API (Swagger)</a></nav>
         __MESSAGE_HTML__
         <h2>Tambah Insiden</h2>
         <form action="/data-operasional/insiden" method="post">
@@ -2032,6 +2449,10 @@ async def serve_chatbot_ui():
                 <i data-lucide="database" style="width:15px; height:15px;"></i>
                 <span>Data Operasional</span>
             </a>
+            <a href="/upload" class="footer-link-btn">
+                <i data-lucide="file-up" style="width:15px; height:15px;"></i>
+                <span>Upload Dokumen</span>
+            </a>
         </div>
     </aside>
 
@@ -2111,7 +2532,7 @@ async def serve_chatbot_ui():
         <div class="input-dock">
             <div class="input-dock-inner">
                 <div class="input-pill-container">
-                    <button class="input-action-btn" title="Lampirkan Dokumen / Dataset CSV" onclick="alert('Dataset aktif: data/social_media_comments.csv')">
+                    <button class="input-action-btn" title="Upload Dokumen / Dataset CSV" onclick="window.location.href='/upload'">
                         <i data-lucide="paperclip" style="width:18px; height:18px;"></i>
                     </button>
                     

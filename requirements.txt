@@ -21,3 +21,5 @@ torch==2.6.0+cpu
 sentence-transformers==3.2.1
 # Modul 23 — data operasional PostgreSQL (app/db.py)
 psycopg[binary]==3.2.3
+# Modul 24 — agent LangGraph (kompatibel langchain-core 0.3.17)
+langgraph==0.2.39

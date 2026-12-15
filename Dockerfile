@@ -11,7 +11,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 COPY requirements.txt .
 
-RUN pip install --no-cache-dir -r requirements.txt
+# pip bawaan python:3.11-slim (24.0) gagal membaca metadata index besar
+# saat resolver berjalan; pin pip yang terverifikasi untuk build M24.
+RUN python -m pip install --no-cache-dir --upgrade pip==26.3.1 \
+    && pip install --no-cache-dir -r requirements.txt
 
 COPY . .
 
