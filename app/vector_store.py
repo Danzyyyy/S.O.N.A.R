@@ -364,6 +364,104 @@ class VectorStore:
             })
         return results
 
+    def search_bm25(
+        self,
+        query_text: str,
+        index_name: Optional[str] = None,
+        top_k: int = 10,
+        **kwargs,
+    ) -> List[Dict[str, Any]]:
+        """Pencarian leksikal BM25 (Modul 18).
+
+        Mencocokkan kata query secara harfiah lewat query ``match`` OpenSearch
+        (skor BM25 bawaan Lucene, default k1=1.2, b=0.75 — tidak di-tuning).
+        Tidak butuh reindex: field ``text`` di mapping sudah bertipe ``text``.
+        Tidak memanggil model embedding sama sekali.
+
+        Return sama seperti :meth:`search` (``id``/``score``/``text``/``metadata``)
+        plus alias ``_id`` (dibutuhkan fusion RRF Modul 19).
+        """
+        idx = index_name or self.index_name
+        if self.backend == "chroma":
+            logger.warning("BM25 tidak didukung backend Chroma; kembalikan []")
+            return []
+
+        query_body = {
+            "size": top_k,
+            "query": {"match": {"text": query_text}},
+        }
+
+        hits: List[Dict[str, Any]] = []
+        if self.client is not None:
+            try:
+                res = self.client.search(index=idx, body=query_body)
+                hits = res.get("hits", {}).get("hits", [])
+            except Exception as e:
+                if (
+                    type(e).__name__ in ("RequestError", "ValueError", "TypeError")
+                    or isinstance(e, (ValueError, TypeError))
+                    or (self._client is not None and not (HAS_OPENSEARCH_PY and isinstance(self._client, OpenSearch)))
+                ):
+                    raise
+                logger.warning(
+                    f"OpenSearch client search_bm25 failed, attempting HTTP fallback: {e}"
+                )
+                hits = self._search_http(idx, query_body)
+        else:
+            hits = self._search_http(idx, query_body)
+
+        results = []
+        for hit in hits:
+            source = hit.get("_source", {})
+            results.append({
+                "id": hit.get("_id"),
+                "_id": hit.get("_id"),
+                "score": hit.get("_score"),
+                "text": source.get("text", ""),
+                "metadata": source.get("metadata", {}),
+            })
+        return results
+
+    def search_hybrid(
+        self,
+        query_text: str,
+        query_embedding: List[float],
+        index_name: Optional[str] = None,
+        top_k: int = 3,
+        candidate_pool: int = 20,
+        rrf_k: int = 60,
+    ) -> List[Dict[str, Any]]:
+        """Hybrid search BM25 + vector via Reciprocal Rank Fusion (Modul 19).
+
+        Skor mentah BM25 (tak terbatas) dan k-NN (0-1) beda skala, jadi TIDAK
+        dijumlah langsung — RRF membuang skor mentah dan hanya memakai rank:
+        ``RRF_score(d) = Σ 1/(k + rank)`` per daftar (rank 0-based, k=60).
+        Tiap daftar diambil ``candidate_pool`` kandidat dulu, lalu difusi dan
+        dipotong ke ``top_k``. Tiap hasil ditambah ``rrf_score``.
+        """
+        idx = index_name or self.index_name
+        bm25_results = self.search_bm25(query_text, index_name=idx, top_k=candidate_pool)
+        vector_results = self.search(idx, query_embedding, k=candidate_pool)
+
+        fused_scores: Dict[str, float] = {}
+        doc_lookup: Dict[str, Dict[str, Any]] = {}
+
+        for rank, hit in enumerate(bm25_results):
+            doc_id = hit.get("id") or hit.get("_id")
+            fused_scores[doc_id] = fused_scores.get(doc_id, 0.0) + 1.0 / (rrf_k + rank + 1)
+            doc_lookup[doc_id] = hit
+
+        for rank, hit in enumerate(vector_results):
+            doc_id = hit.get("id") or hit.get("_id")
+            fused_scores[doc_id] = fused_scores.get(doc_id, 0.0) + 1.0 / (rrf_k + rank + 1)
+            doc_lookup.setdefault(doc_id, hit)
+
+        ranked_ids = sorted(fused_scores, key=fused_scores.get, reverse=True)[:top_k]
+        return [
+            {**doc_lookup[doc_id], "rrf_score": fused_scores[doc_id]}
+            for doc_id in ranked_ids
+        ]
+
     def _search_http(self, idx: str, query_body: Dict[str, Any]) -> List[Dict[str, Any]]:
         """Fallback search via direct HTTP REST."""
         with httpx.Client(timeout=30.0) as http_client:

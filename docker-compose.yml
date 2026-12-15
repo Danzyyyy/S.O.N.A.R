@@ -57,6 +57,24 @@ services:
       - IS_PERSISTENT=TRUE
       - ANONYMIZED_TELEMETRY=FALSE
 
+  postgres:
+    image: postgres:16-alpine
+    container_name: sonar_postgres
+    environment:
+      - POSTGRES_DB=sonar_operasional
+      - POSTGRES_USER=sonar_admin
+      - POSTGRES_PASSWORD=${POSTGRES_ADMIN_PASSWORD:-changeme_dev_only}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./db:/docker-entrypoint-initdb.d
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sonar_admin -d sonar_operasional"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
   api:
     build: .
     container_name: fastapi_app
@@ -65,6 +83,7 @@ services:
     volumes:
       - .:/app
       - ./knowledge-base:/app/knowledge-base
+      - hf_cache:/app/.cache/huggingface
     environment:
       - CHROMA_HOST=chromadb
       - CHROMA_PORT=8000
@@ -74,12 +93,23 @@ services:
       - CSV_PATH=data/social_media_comments.csv
       - KNOWLEDGE_BASE_PATH=/app/knowledge-base
       - OPENSEARCH_BASE_URL=http://opensearch:9200
+      - HF_HOME=/app/.cache/huggingface
+      - RERANK_MODEL=BAAI/bge-reranker-base
+      - POSTGRES_READONLY_DSN=postgresql://sonar_readonly:readonly_dev_only@postgres:5432/sonar_operasional
+      - POSTGRES_WRITER_DSN=postgresql://sonar_writer:writer_dev_only@postgres:5432/sonar_operasional
     depends_on:
-      - ollama
-      - opensearch
-      - chromadb
+      ollama:
+        condition: service_started
+      opensearch:
+        condition: service_started
+      chromadb:
+        condition: service_started
+      postgres:
+        condition: service_healthy
 
 volumes:
   ollama_data:
   opensearch_data:
   chroma_data:
+  hf_cache:
+  postgres_data:

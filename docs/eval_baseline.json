@@ -1,0 +1,308 @@
+{
+  "generated_at_utc": "2026-12-07T11:07:04.921331+00:00",
+  "testset_size": 12,
+  "k": 3,
+  "baseline": {
+    "label": "BASELINE vector-only",
+    "n": 12,
+    "k": 3,
+    "precision@3": 0.305,
+    "hit_rate@3": 0.75,
+    "mrr": 0.569,
+    "rows": [
+      {
+        "q": 1,
+        "question": "Kapan sebuah insiden diklasifikasikan sebagai Level 3 (Critical)?",
+        "precision@3": 0.333,
+        "hit_rate@3": 1.0,
+        "reciprocal_rank": 1.0,
+        "retrieved_ids": [
+          "sop-investigasi-insiden--10",
+          "sop-investigasi-insiden--04",
+          "sop-penanganan-keluhan-aplikasi--01"
+        ],
+        "relevant_positions": [
+          1
+        ]
+      },
+      {
+        "q": 2,
+        "question": "Apa yang harus dilakukan sistem jika bukti komentar belum mencukupi untuk menarik kesimpulan akar masalah?",
+        "precision@3": 0.0,
+        "hit_rate@3": 0.0,
+        "reciprocal_rank": 0.0,
+        "retrieved_ids": [
+          "sop-investigasi-insiden--04",
+          "sop-penanganan-insiden-qris--06",
+          "sop-investigasi-insiden--10"
+        ],
+        "relevant_positions": []
+      },
+      {
+        "q": 3,
+        "question": "Kapan status krisis dinyatakan Selesai (Closed)?",
+        "precision@3": 0.0,
+        "hit_rate@3": 0.0,
+        "reciprocal_rank": 0.0,
+        "retrieved_ids": [
+          "sop-penanganan-insiden-qris--01",
+          "sop-penanganan-keluhan-aplikasi--06",
+          "sop-investigasi-insiden--10"
+        ],
+        "relevant_positions": []
+      },
+      {
+        "q": 4,
+        "question": "Berapa ambang lonjakan komplain yang memicu ingesti ad-hoc?",
+        "precision@3": 0.0,
+        "hit_rate@3": 0.0,
+        "reciprocal_rank": 0.0,
+        "retrieved_ids": [
+          "sop-penanganan-insiden-qris--01",
+          "sop-investigasi-insiden--04",
+          "sop-investigasi-insiden--01"
+        ],
+        "relevant_positions": []
+      },
+      {
+        "q": 5,
+        "question": "Kapan insiden transaksi QRIS diklasifikasikan sebagai insiden prioritas tinggi berdasarkan tingkat kegagalan?",
+        "precision@3": 0.333,
+        "hit_rate@3": 1.0,
+        "reciprocal_rank": 0.5,
+        "retrieved_ids": [
+          "sop-penanganan-insiden-qris--01",
+          "sop-penanganan-insiden-qris--02",
+          "sop-penanganan-insiden-qris--05"
+        ],
+        "relevant_positions": [
+          2
+        ]
+      },
+      {
+        "q": 6,
+        "question": "Berapa SLA auto-reversal untuk transaksi QRIS berstatus indeterminate?",
+        "precision@3": 0.333,
+        "hit_rate@3": 1.0,
+        "reciprocal_rank": 1.0,
+        "retrieved_ids": [
+          "sop-penanganan-insiden-qris--04",
+          "sop-penanganan-insiden-qris--06",
+          "sop-penanganan-insiden-qris--02"
+        ],
+        "relevant_positions": [
+          1
+        ]
+      },
+      {
+        "q": 7,
+        "question": "Apa saja yang diperiksa saat diagnosis akar masalah QRIS timeout?",
+        "precision@3": 0.333,
+        "hit_rate@3": 1.0,
+        "reciprocal_rank": 0.333,
+        "retrieved_ids": [
+          "sop-penanganan-insiden-qris--01",
+          "sop-penanganan-insiden-qris--02",
+          "sop-penanganan-insiden-qris--03"
+        ],
+        "relevant_positions": [
+          3
+        ]
+      },
+      {
+        "q": 8,
+        "question": "Berapa SLA rilis holding statement PR saat insiden QRIS terdeteksi?",
+        "precision@3": 0.667,
+        "hit_rate@3": 1.0,
+        "reciprocal_rank": 1.0,
+        "retrieved_ids": [
+          "sop-penanganan-insiden-qris--06",
+          "sop-penanganan-insiden-qris--01",
+          "sop-penanganan-insiden-qris--05"
+        ],
+        "relevant_positions": [
+          1,
+          3
+        ]
+      },
+      {
+        "q": 9,
+        "question": "Kapan investigasi bug v2.4 dipicu berdasarkan rating harian di Google Play Store?",
+        "precision@3": 0.667,
+        "hit_rate@3": 1.0,
+        "reciprocal_rank": 1.0,
+        "retrieved_ids": [
+          "sop-penanganan-keluhan-aplikasi--01",
+          "sop-penanganan-keluhan-aplikasi--02",
+          "sop-penanganan-keluhan-aplikasi--03"
+        ],
+        "relevant_positions": [
+          1,
+          2
+        ]
+      },
+      {
+        "q": 10,
+        "question": "Berapa batas crash-free users yang memicu investigasi bug aplikasi?",
+        "precision@3": 0.333,
+        "hit_rate@3": 1.0,
+        "reciprocal_rank": 1.0,
+        "retrieved_ids": [
+          "sop-penanganan-keluhan-aplikasi--02",
+          "sop-penanganan-keluhan-aplikasi--01",
+          "sop-penanganan-keluhan-aplikasi--04"
+        ],
+        "relevant_positions": [
+          1
+        ]
+      },
+      {
+        "q": 11,
+        "question": "Apa yang harus dilakukan tim mobile engineer jika bug mematikan fungsi utama aplikasi?",
+        "precision@3": 0.333,
+        "hit_rate@3": 1.0,
+        "reciprocal_rank": 0.5,
+        "retrieved_ids": [
+          "sop-penanganan-keluhan-aplikasi--01",
+          "sop-penanganan-keluhan-aplikasi--04",
+          "sop-penanganan-keluhan-aplikasi--03"
+        ],
+        "relevant_positions": [
+          2
+        ]
+      },
+      {
+        "q": 12,
+        "question": "Apa mitigasi sementara yang disarankan ke pengguna yang mengalami kendala pasca update v2.4?",
+        "precision@3": 0.333,
+        "hit_rate@3": 1.0,
+        "reciprocal_rank": 0.5,
+        "retrieved_ids": [
+          "sop-penanganan-keluhan-aplikasi--04",
+          "sop-penanganan-keluhan-aplikasi--05",
+          "sop-penanganan-keluhan-aplikasi--01"
+        ],
+        "relevant_positions": [
+          2
+        ]
+      }
+    ]
+  },
+  "judge": {
+    "n": 12,
+    "n_judged": 12,
+    "n_none": 0,
+    "faithfulness_mean": 4.5,
+    "relevance_mean": 4.58,
+    "rows": [
+      {
+        "q": 1,
+        "question": "Kapan sebuah insiden diklasifikasikan sebagai Level 3 (Critical)?",
+        "answer": "Menurut SOP yang diberikan, sebuah insiden diklasifikasikan sebagai Level 3 (Critical) ketika terpenuhi salah satu kriteria berikut:\n\n* Sentimen negatif > 50% atau volume komplain melonjak >100% dalam 1 jam.\n* Insiden layanan inti (misal: Transaksi QRIS gagal massal namun saldo terpotong).\n* Menjadi trending topic negatif di platform media sosial.\n\nDalam hal ini, insiden tersebut dianggap sangat serius dan memerlukan tindakan cepat dan intensif untuk diatasi dan mengurangi dampak negatif yang dihasilkan.",
+        "faithfulness": 5,
+        "relevance": 5,
+        "judge_raw": "FAITHFULNESS: 5\nRELEVANCE: 5",
+        "context_preview": "SOP pendukung:\n[1. Sumber: sop-investigasi-insiden.md | skor 0.75]\nSOP: INVESTIGASI AKAR MASALAH SENTIMEN PUBLIK DAN MITIGASI INSIDEN MEDIA SOSIAL BERBASIS AGENTIC RAG (S.O.N.A.R) | Bagian: 6.4. FASE 4: KLASIFIKASI TINGKAT KRISIS (SEVERITY LEVEL)\n\nTim mengklasifikasikan insiden ke dalam salah satu tingkatan berikut berdasarkan luaran S.O.N.A.R:\n\n| Level Krisis | Kriteria & Indikator Sentimen | Tindakan & Waktu Tanggap (SLA) |\n| :---: | :--- | :--- |\n| **Level 1 (Low)** | • Sentimen negatif < 25% dari total volume harian.<br>• Keluhan bersifat sporadis, non-sistemik (bukan core service). | • Evaluasi rutin mingguan.<br>• Respon standar CS dalam SLA 2-4 jam.<br>• Pencatatan backlog perbaikan aplikasi. |\n| **Level 2 (Medium)** | • Sentimen negatif 25% - 50% dalam 3 jam terakhir.<br>• Bug pada fitur minor rilis v2.4 atau perlambatan respons CS. | • Penyelidikan teknis dalam SLA < 2 jam.<br>• Pemantauan intensif di antarmuka S.O.N.A.R per 30 menit.<br>• Penyiapan draft FAQ antisipatif untuk"
+      },
+      {
+        "q": 2,
+        "question": "Apa yang harus dilakukan sistem jika bukti komentar belum mencukupi untuk menarik kesimpulan akar masalah?",
+        "answer": "Sistem S.O.N.A.R harus melakukan beberapa langkah tambahan jika bukti komentar belum mencukupi untuk menarik kesimpulan akar masalah:\n\n1.  **Kombinasikan dengan data lain**: Sistem harus mencari dan mengintegrasikan data lain yang relevan, seperti data pengguna, data transaksi, atau data lain yang terkait dengan komentar tersebut.\n2.  **Analisis lebih lanjut**: Sistem harus melakukan analisis lebih lanjut pada komentar tersebut, seperti mengidentifikasi pola, tema, atau isyarat lain yang dapat membantu menemukan akar masalah.\n3.  **Menggunakan algoritma**: Sistem harus menggunakan algoritma yang lebih canggih untuk menganalisis komentar tersebut dan mencari hubungan dengan data lain.\n4.  **Menggunakan sumber data eksternal**: Sistem harus menggunakan sumber data eksternal, seperti laporan keuangan, data keamanan, atau data lain yang terkait dengan komentar tersebut.\n5.  **Menggunakan metode yang lebih canggih**: Sistem harus menggunakan metode yang lebih canggih, seperti metode machine learning atau metode deep learning, untuk menganalisis komentar tersebut dan mencari akar masalah.\n\nDengan melakukan langkah-langkah tersebut, sistem S.O.N.A.R dapat meningkatkan akurasi dan keefektifan dalam menemukan akar masalah dan mengambil tindakan yang tepat.",
+        "faithfulness": 5,
+        "relevance": 5,
+        "judge_raw": "FAITHFULNESS: 5\nRELEVANCE: 5",
+        "context_preview": "SOP pendukung:\n[1. Sumber: sop-investigasi-insiden.md | skor 0.73]\nSOP: INVESTIGASI AKAR MASALAH SENTIMEN PUBLIK DAN MITIGASI INSIDEN MEDIA SOSIAL BERBASIS AGENTIC RAG (S.O.N.A.R) | Bagian: 3. LANDASAN & KETENTUAN KHUSUS\n\n1. **Prinsip Decision Support System (DSS):** Sistem S.O.N.A.R bertindak sebagai sistem pendukung keputusan cerdas dan **tidak menggantikan sepenuhnya otorisasi pengambil keputusan manusia** (Human-in-the-loop).\n2. **Perlindungan Data Pribadi (UU PDP):** Seluruh data komentar publik yang diproses wajib melalui tahap *de-identification* (menghapus nomor rekening, nomor telepon, email, alamat, dan NIK).\n3. **Infrastruktur Terisolasi (On-Premise / Local Inference):** Inferensi LLM dilakukan menggunakan model lokal (Llama 3.2 3B / Qwen 2.5 3B via Ollama) guna memastikan kerahasiaan data internal insiden.\n\n---\n\n[2. Sumber: sop-penanganan-insiden-qris.md | skor 0.72]\nSOP: PENANGANAN DAN MITIGASI INSIDEN TRANSAKSI QRIS | Bagian: 6. Estimasi Waktu Penyelesaian (SLA)\n\n- Deteks"
+      },
+      {
+        "q": 3,
+        "question": "Kapan status krisis dinyatakan Selesai (Closed)?",
+        "answer": "Berdasarkan SOP yang saya temukan, status krisis dinyatakan \"Selesai\" (Closed) ketika insiden kegagalan transaksi QRIS atau bug aplikasi telah diatasi dan dipecahkan dengan baik.\n\nNamun, saya tidak menemukan informasi yang spesifik tentang kapan status krisis dinyatakan \"Selesai\" (Closed). Namun, saya dapat menyimpulkan bahwa status krisis dinyatakan \"Selesai\" (Closed) ketika:\n\n* Insiden kegagalan transaksi QRIS atau bug aplikasi telah diatasi dan dipecahkan dengan baik.\n* Tim teknis dan tim CS telah melakukan evaluasi dan penyelidikan yang memadai untuk menentukan bahwa insiden tersebut telah diatasi.\n* Status krisis telah diklasifikasikan sebagai \"Level 1 (Low)\" atau \"Level 2 (Medium)\" berdasarkan kriteria dan indikator sentimen yang telah ditentukan.\n\nDalam kasus yang saya temukan, status krisis dinyatakan \"Selesai\" (Closed) ketika insiden kegagalan transaksi QRIS atau bug aplikasi telah diatasi dan dipecahkan dengan baik, serta tim CS telah melakukan evaluasi dan penyelidikan yang memadai untuk menentukan bahwa insiden tersebut telah diatasi.",
+        "faithfulness": 4,
+        "relevance": 3,
+        "judge_raw": "FAITHFULNESS: 4\nRELEVANCE: 3",
+        "context_preview": "SOP pendukung:\n[1. Sumber: sop-penanganan-insiden-qris.md | skor 0.74]\nSOP: PENANGANAN DAN MITIGASI INSIDEN TRANSAKSI QRIS | Bagian: 1. Tujuan\n\nMemberikan panduan operasional baku bagi Tim Teknis, Customer Care, dan Public Relations dalam mendeteksi, mendiagnosis, dan menyelesaikan insiden kegagalan transaksi QRIS (seperti transaksi *timeout*, saldo terpotong namun status gagal/pending, dan kegagalan notifikasi *merchant*).\n\n---\n\n[2. Sumber: sop-penanganan-keluhan-aplikasi.md | skor 0.73]\nSOP: PENANGANAN BUG DAN KENDALA RILIS UPDATE APLIKASI (v2.4) | Bagian: 6. Batas Waktu Tindakan (SLA)\n\n- Analisis pola komplain via S.O.N.A.R: < 45 menit.\n- Keputusan penundaan rollout (Halt): < 2 jam.\n- Peluncuran hotfix patch: < 24 jam.\n\n[3. Sumber: sop-investigasi-insiden.md | skor 0.72]\nSOP: INVESTIGASI AKAR MASALAH SENTIMEN PUBLIK DAN MITIGASI INSIDEN MEDIA SOSIAL BERBASIS AGENTIC RAG (S.O.N.A.R) | Bagian: 6.4. FASE 4: KLASIFIKASI TINGKAT KRISIS (SEVERITY LEVEL)\n\nTim mengklasifikasikan insiden ke "
+      },
+      {
+        "q": 4,
+        "question": "Berapa ambang lonjakan komplain yang memicu ingesti ad-hoc?",
+        "answer": "Saya tidak dapat menemukan informasi yang spesifik tentang ambang lonjakan komplain yang memicu investasi ad-hoc. Namun, saya dapat memberikan beberapa informasi yang mungkin relevan.\n\nInvestasi ad-hoc seringkali dilakukan dalam situasi darurat atau ketika terdapat perubahan yang signifikan dalam kondisi bisnis atau operasional. Lonjakan komplain dapat memicu investasi ad-hoc jika:\n\n1. **Jumlah komplain meningkat drastis**: Jika jumlah komplain meningkat secara signifikan dalam waktu singkat, itu dapat menunjukkan adanya masalah yang serius dan memerlukan perhatian segera.\n2. **Komplain memiliki dampak signifikan**: Jika komplain memiliki dampak signifikan pada bisnis atau operasional, seperti gangguan pada proses produksi atau kerusakan pada reputasi, itu dapat memicu investasi ad-hoc untuk menyelesaikan masalah tersebut.\n3. **Perubahan pada kondisi bisnis atau operasional**: Jika terdapat perubahan signifikan pada kondisi bisnis atau operasional, seperti penurunan penjualan atau peningkatan biaya, itu dapat memicu investasi ad-hoc untuk menemukan solusi.\n\nNamun, tanpa informasi yang lebih spesifik tentang konteks yang Anda maksud, saya tidak dapat memberikan angka-angka yang spesifik tentang ambang lonjakan komplain yang memicu investasi ad-hoc.",
+        "faithfulness": 4,
+        "relevance": 3,
+        "judge_raw": "FAITHFULNESS: 4\nRELEVANCE: 3",
+        "context_preview": "SOP pendukung:\n[1. Sumber: sop-penanganan-insiden-qris.md | skor 0.75]\nSOP: PENANGANAN DAN MITIGASI INSIDEN TRANSAKSI QRIS | Bagian: 1. Tujuan\n\nMemberikan panduan operasional baku bagi Tim Teknis, Customer Care, dan Public Relations dalam mendeteksi, mendiagnosis, dan menyelesaikan insiden kegagalan transaksi QRIS (seperti transaksi *timeout*, saldo terpotong namun status gagal/pending, dan kegagalan notifikasi *merchant*).\n\n---\n\n[2. Sumber: sop-investigasi-insiden.md | skor 0.75]\nSOP: INVESTIGASI AKAR MASALAH SENTIMEN PUBLIK DAN MITIGASI INSIDEN MEDIA SOSIAL BERBASIS AGENTIC RAG (S.O.N.A.R) | Bagian: 3. LANDASAN & KETENTUAN KHUSUS\n\n1. **Prinsip Decision Support System (DSS):** Sistem S.O.N.A.R bertindak sebagai sistem pendukung keputusan cerdas dan **tidak menggantikan sepenuhnya otorisasi pengambil keputusan manusia** (Human-in-the-loop).\n2. **Perlindungan Data Pribadi (UU PDP):** Seluruh data komentar publik yang diproses wajib melalui tahap *de-identification* (menghapus nomor reke"
+      },
+      {
+        "q": 5,
+        "question": "Kapan insiden transaksi QRIS diklasifikasikan sebagai insiden prioritas tinggi berdasarkan tingkat kegagalan?",
+        "answer": "Insiden transaksi QRIS diklasifikasikan sebagai insiden prioritas tinggi apabila kegagalan transaksi QRIS melebihi 5% dari total volume transaksi per 15 menit.",
+        "faithfulness": 5,
+        "relevance": 5,
+        "judge_raw": "FAITHFULNESS: 5\nRELEVANCE: 5",
+        "context_preview": "SOP pendukung:\n[1. Sumber: sop-penanganan-insiden-qris.md | skor 0.81]\nSOP: PENANGANAN DAN MITIGASI INSIDEN TRANSAKSI QRIS | Bagian: 1. Tujuan\n\nMemberikan panduan operasional baku bagi Tim Teknis, Customer Care, dan Public Relations dalam mendeteksi, mendiagnosis, dan menyelesaikan insiden kegagalan transaksi QRIS (seperti transaksi *timeout*, saldo terpotong namun status gagal/pending, dan kegagalan notifikasi *merchant*).\n\n---\n\n[2. Sumber: sop-penanganan-insiden-qris.md | skor 0.81]\nSOP: PENANGANAN DAN MITIGASI INSIDEN TRANSAKSI QRIS | Bagian: 2. Kriteria dan Indikator Insiden\n\nInsiden transaksi QRIS diklasifikasikan sebagai insiden prioritas tinggi apabila memenuhi salah satu indikator berikut:\n1. **Tingkat Kegagalan (Failure Rate):** Kegagalan transaksi QRIS melebihi 5% dari total volume transaksi per 15 menit.\n2. **Lonjakan Keluhan Media Sosial:** Terdeteksi lebih dari 20 komplain netizen terkait \"QRIS timeout\" atau \"saldo terpotong\" dalam kurun waktu 30 menit di kanal Twitter/X, "
+      },
+      {
+        "q": 6,
+        "question": "Berapa SLA auto-reversal untuk transaksi QRIS berstatus indeterminate?",
+        "answer": "Berdasarkan SOP yang disebutkan, SLA (Estimasi Waktu Penyelesaian) untuk auto-reversal untuk transaksi QRIS berstatus \"indeterminate\" adalah maksimal 1x24 jam.",
+        "faithfulness": 5,
+        "relevance": 5,
+        "judge_raw": "FAITHFULNESS: 5\nRELEVANCE: 5",
+        "context_preview": "SOP pendukung:\n[1. Sumber: sop-penanganan-insiden-qris.md | skor 0.76]\nSOP: PENANGANAN DAN MITIGASI INSIDEN TRANSAKSI QRIS | Bagian: 4. Tindakan Mitigasi Teknis\n\n1. **Penyelarasan Saldo (Reconciliation):** Jalankan skrip *auto-reversal* otomatis dalam SLA maksimal 1x24 jam untuk transaksi berstatus *indeterminate*.\n2. **Failover Gateway:** Alihkan *traffic routing* QRIS ke *switching gateway* cadangan jika gateway utama mengalami *packet loss* > 10%.\n3. **Peningkatan Kapasitas Pods:** Lakukan *horizontal autoscaling* pada *service worker payment* untuk mengatasi lonjakan *throughput*.\n\n---\n\n[2. Sumber: sop-penanganan-insiden-qris.md | skor 0.76]\nSOP: PENANGANAN DAN MITIGASI INSIDEN TRANSAKSI QRIS | Bagian: 6. Estimasi Waktu Penyelesaian (SLA)\n\n- Deteksi dan draf holding statement: < 30 menit.\n- Perbaikan teknis / failover: < 2 jam.\n- Normalisasi pemulihan saldo nasabah terdampak: Maksimal 1 x 24 jam kerja.\n\n[3. Sumber: sop-penanganan-insiden-qris.md | skor 0.74]\nSOP: PENANGANAN DAN MIT"
+      },
+      {
+        "q": 7,
+        "question": "Apa saja yang diperiksa saat diagnosis akar masalah QRIS timeout?",
+        "answer": "Saat diagnosis akar masalah QRIS timeout, beberapa hal yang perlu diperiksa adalah:\n\n1.  **Network timeout** antara Core Banking dengan API Switching QRIS. Hal ini dapat menyebabkan kesalahan dalam transaksi QRIS.\n2.  **Periksa antrean pesan (message queue) transaksi yang tertahan (*choked*)**. Jika antrean pesan ini tertahan, maka transaksi QRIS tidak dapat selesai dengan baik.\n3.  **Identifikasi *merchant-side timeout* akibat *response time* melebihi 30 detik**. Jika respons waktu dari merchant melebihi 30 detik, maka transaksi QRIS tidak dapat selesai dengan baik.",
+        "faithfulness": 3,
+        "relevance": 4,
+        "judge_raw": "FAITHFULNESS: 3\nRELEVANCE: 4",
+        "context_preview": "SOP pendukung:\n[1. Sumber: sop-penanganan-insiden-qris.md | skor 0.81]\nSOP: PENANGANAN DAN MITIGASI INSIDEN TRANSAKSI QRIS | Bagian: 1. Tujuan\n\nMemberikan panduan operasional baku bagi Tim Teknis, Customer Care, dan Public Relations dalam mendeteksi, mendiagnosis, dan menyelesaikan insiden kegagalan transaksi QRIS (seperti transaksi *timeout*, saldo terpotong namun status gagal/pending, dan kegagalan notifikasi *merchant*).\n\n---\n\n[2. Sumber: sop-penanganan-insiden-qris.md | skor 0.80]\nSOP: PENANGANAN DAN MITIGASI INSIDEN TRANSAKSI QRIS | Bagian: 2. Kriteria dan Indikator Insiden\n\nInsiden transaksi QRIS diklasifikasikan sebagai insiden prioritas tinggi apabila memenuhi salah satu indikator berikut:\n1. **Tingkat Kegagalan (Failure Rate):** Kegagalan transaksi QRIS melebihi 5% dari total volume transaksi per 15 menit.\n2. **Lonjakan Keluhan Media Sosial:** Terdeteksi lebih dari 20 komplain netizen terkait \"QRIS timeout\" atau \"saldo terpotong\" dalam kurun waktu 30 menit di kanal Twitter/X, "
+      },
+      {
+        "q": 8,
+        "question": "Berapa SLA rilis holding statement PR saat insiden QRIS terdeteksi?",
+        "answer": "Berdasarkan SOP yang disebutkan, SLA (Service Level Agreement) untuk rilis holding statement PR saat insiden QRIS terdeteksi adalah kurang dari 30 menit.",
+        "faithfulness": 5,
+        "relevance": 5,
+        "judge_raw": "FAITHFULNESS: 5\nRELEVANCE: 5",
+        "context_preview": "SOP pendukung:\n[1. Sumber: sop-penanganan-insiden-qris.md | skor 0.82]\nSOP: PENANGANAN DAN MITIGASI INSIDEN TRANSAKSI QRIS | Bagian: 6. Estimasi Waktu Penyelesaian (SLA)\n\n- Deteksi dan draf holding statement: < 30 menit.\n- Perbaikan teknis / failover: < 2 jam.\n- Normalisasi pemulihan saldo nasabah terdampak: Maksimal 1 x 24 jam kerja.\n\n[2. Sumber: sop-penanganan-insiden-qris.md | skor 0.78]\nSOP: PENANGANAN DAN MITIGASI INSIDEN TRANSAKSI QRIS | Bagian: 1. Tujuan\n\nMemberikan panduan operasional baku bagi Tim Teknis, Customer Care, dan Public Relations dalam mendeteksi, mendiagnosis, dan menyelesaikan insiden kegagalan transaksi QRIS (seperti transaksi *timeout*, saldo terpotong namun status gagal/pending, dan kegagalan notifikasi *merchant*).\n\n---\n\n[3. Sumber: sop-penanganan-insiden-qris.md | skor 0.78]\nSOP: PENANGANAN DAN MITIGASI INSIDEN TRANSAKSI QRIS | Bagian: 5. Komunikasi Publik dan Customer Care\n\n1. **Holding Statement Tim PR:** Rilis pernyataan resmi bernada empati dalam waktu < "
+      },
+      {
+        "q": 9,
+        "question": "Kapan investigasi bug v2.4 dipicu berdasarkan rating harian di Google Play Store?",
+        "answer": "Berdasarkan SOP yang disediakan, investigasi bug v2.4 dipicu ketika rata-rata rating harian di Google Play Store turun di bawah 3.8 bintang pasca peluncuran versi baru.",
+        "faithfulness": 5,
+        "relevance": 5,
+        "judge_raw": "FAITHFULNESS: 5\nRELEVANCE: 5",
+        "context_preview": "SOP pendukung:\n[1. Sumber: sop-penanganan-keluhan-aplikasi.md | skor 0.85]\nSOP: PENANGANAN BUG DAN KENDALA RILIS UPDATE APLIKASI (v2.4) | Bagian: 1. Tujuan\n\nMenjadi pedoman penanganan cepat ketika rilis versi aplikasi terbaru memicu lonjakan ulasan negatif, penurunan rating bintang di toko aplikasi (Google Play Store & App Store), atau keluhan performa (lag, freeze, crash, kendala otentikasi biometrik).\n\n---\n\n[2. Sumber: sop-penanganan-keluhan-aplikasi.md | skor 0.85]\nSOP: PENANGANAN BUG DAN KENDALA RILIS UPDATE APLIKASI (v2.4) | Bagian: 2. Kriteria dan Pemicu Investigasi\n\n1. **Penurunan Rating Harian:** Rata-rata rating harian di Google Play Store turun di bawah 3.8 bintang pasca peluncuran versi baru.\n2. **Lonjakan Kata Kunci Masalah:** Terdeteksi peningkatan frekuensi kata kunci *\"force close\"*, *\"layar hitam\"*, *\"lag parah\"*, *\"gagal login\"*, atau *\"update bikin rusak\"* sebanyak > 30 keluhan per jam.\n3. **Peningkatan Crash Rate:** Crash-free users turun di bawah 98.5% pada platform"
+      },
+      {
+        "q": 10,
+        "question": "Berapa batas crash-free users yang memicu investigasi bug aplikasi?",
+        "answer": "Berdasarkan SOP yang disebutkan, batas crash-free users yang memicu investigasi bug aplikasi adalah kurang dari 98,5%.",
+        "faithfulness": 5,
+        "relevance": 5,
+        "judge_raw": "FAITHFULNESS: 5\nRELEVANCE: 5",
+        "context_preview": "SOP pendukung:\n[1. Sumber: sop-penanganan-keluhan-aplikasi.md | skor 0.81]\nSOP: PENANGANAN BUG DAN KENDALA RILIS UPDATE APLIKASI (v2.4) | Bagian: 2. Kriteria dan Pemicu Investigasi\n\n1. **Penurunan Rating Harian:** Rata-rata rating harian di Google Play Store turun di bawah 3.8 bintang pasca peluncuran versi baru.\n2. **Lonjakan Kata Kunci Masalah:** Terdeteksi peningkatan frekuensi kata kunci *\"force close\"*, *\"layar hitam\"*, *\"lag parah\"*, *\"gagal login\"*, atau *\"update bikin rusak\"* sebanyak > 30 keluhan per jam.\n3. **Peningkatan Crash Rate:** Crash-free users turun di bawah 98.5% pada platform APM (Firebase Crashlytics).\n\n---\n\n[2. Sumber: sop-penanganan-keluhan-aplikasi.md | skor 0.80]\nSOP: PENANGANAN BUG DAN KENDALA RILIS UPDATE APLIKASI (v2.4) | Bagian: 1. Tujuan\n\nMenjadi pedoman penanganan cepat ketika rilis versi aplikasi terbaru memicu lonjakan ulasan negatif, penurunan rating bintang di toko aplikasi (Google Play Store & App Store), atau keluhan performa (lag, freeze, crash, ke"
+      },
+      {
+        "q": 11,
+        "question": "Apa yang harus dilakukan tim mobile engineer jika bug mematikan fungsi utama aplikasi?",
+        "answer": "Jika bug mematikan fungsi utama aplikasi, tim mobile engineer wajib menerbitkan patch darurat (v2.4.1) dalam kurun waktu 1x24 jam.",
+        "faithfulness": 5,
+        "relevance": 5,
+        "judge_raw": "FAITHFULNESS: 5\nRELEVANCE: 5",
+        "context_preview": "SOP pendukung:\n[1. Sumber: sop-penanganan-keluhan-aplikasi.md | skor 0.79]\nSOP: PENANGANAN BUG DAN KENDALA RILIS UPDATE APLIKASI (v2.4) | Bagian: 1. Tujuan\n\nMenjadi pedoman penanganan cepat ketika rilis versi aplikasi terbaru memicu lonjakan ulasan negatif, penurunan rating bintang di toko aplikasi (Google Play Store & App Store), atau keluhan performa (lag, freeze, crash, kendala otentikasi biometrik).\n\n---\n\n[2. Sumber: sop-penanganan-keluhan-aplikasi.md | skor 0.79]\nSOP: PENANGANAN BUG DAN KENDALA RILIS UPDATE APLIKASI (v2.4) | Bagian: 4. Tindakan Perbaikan dan Mitigasi Teknis\n\n1. **Hotfix Release:** Jika bug mematikan fungsi utama (*critical crash*), tim mobile engineer wajib menerbitkan patch darurat (v2.4.1) dalam kurun waktu 1x24 jam.\n2. **Halt / Rollback Rollout:** Jika rilis bertahap (*staged rollout*) masih di bawah 50%, segera hentikan peluncuran (Halt rollout) di Google Play Console.\n3. **Pembaruan Konfigurasi Remote Config:** Nonaktifkan modul fitur baru yang bermasalah sec"
+      },
+      {
+        "q": 12,
+        "question": "Apa mitigasi sementara yang disarankan ke pengguna yang mengalami kendala pasca update v2.4?",
+        "answer": "Menurut SOP yang disediakan, mitigasi sementara yang disarankan untuk pengguna yang mengalami kendala pasca update v2.4 adalah:\n\n1.  **Bersihkan cache aplikasi**: Pengguna dapat melakukan langkah ini dengan mengakses pengaturan aplikasi, kemudian memilih opsi \"Hapus Cache\".\n2.  **Restart perangkat**: Pengguna dapat melakukan langkah ini untuk memulai kembali perangkat dan menghilangkan masalah yang terjadi setelah update.\n\nDengan melakukan langkah-langkah tersebut, pengguna dapat mengurangi kemungkinan terjadinya masalah yang lebih parah dan memungkinkan tim untuk segera menyiapkan pembaruan perbaikan (patch v2.4.1) yang akan segera tersedia.",
+        "faithfulness": 3,
+        "relevance": 5,
+        "judge_raw": "FAITHFULNESS: 3\nRELEVANCE: 5",
+        "context_preview": "SOP pendukung:\n[1. Sumber: sop-penanganan-keluhan-aplikasi.md | skor 0.83]\nSOP: PENANGANAN BUG DAN KENDALA RILIS UPDATE APLIKASI (v2.4) | Bagian: 4. Tindakan Perbaikan dan Mitigasi Teknis\n\n1. **Hotfix Release:** Jika bug mematikan fungsi utama (*critical crash*), tim mobile engineer wajib menerbitkan patch darurat (v2.4.1) dalam kurun waktu 1x24 jam.\n2. **Halt / Rollback Rollout:** Jika rilis bertahap (*staged rollout*) masih di bawah 50%, segera hentikan peluncuran (Halt rollout) di Google Play Console.\n3. **Pembaruan Konfigurasi Remote Config:** Nonaktifkan modul fitur baru yang bermasalah secara dinamis melalui server tanpa memerlukan update aplikasi di sisi pengguna.\n\n---\n\n[2. Sumber: sop-penanganan-keluhan-aplikasi.md | skor 0.81]\nSOP: PENANGANAN BUG DAN KENDALA RILIS UPDATE APLIKASI (v2.4) | Bagian: 5. Strategi Komunikasi dan Penanganan Ulasan\n\n1. **Respon Balasan Toko Aplikasi:** Tim Customer Support membalas ulasan bintang 1 secara proaktif dengan instruksi mitigasi sementara:\n"
+      }
+    ]
+  }
+}

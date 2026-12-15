@@ -9,7 +9,7 @@ import argparse
 import logging
 import os
 import sys
-from typing import List, Tuple
+from typing import Any, List, Optional, Tuple
 
 import pandas as pd
 
@@ -34,6 +34,29 @@ KNOWLEDGE_BASE_PATH = os.getenv("KNOWLEDGE_BASE_PATH", "knowledge-base")
 SLANG_DICT_PATH = os.getenv("SLANG_DICT_PATH", "data/slang_dict.json")
 # D-05: komentar lebih panjang dari ini dipecah per kalimat.
 COMMENT_CHUNK_MAX_CHARS = int(os.getenv("COMMENT_CHUNK_MAX_CHARS", "600"))
+REQUIRED_CSV_COLUMNS = (
+    "id",
+    "comment",
+    "timestamp",
+    "platform",
+    "username",
+    "sentiment",
+    "topic",
+    "likes",
+)
+
+
+def validate_csv_columns(csv_path: str) -> List[str]:
+    """
+    Memeriksa apakah header CSV mengandung seluruh kolom wajib.
+    Mengembalikan daftar kolom yang hilang (kosong jika lengkap).
+    """
+    if not os.path.exists(csv_path):
+        raise FileNotFoundError(f"File dataset tidak ditemukan di: {csv_path}")
+    df_header = pd.read_csv(csv_path, nrows=0)
+    present_cols = {str(c).strip() for c in df_header.columns}
+    missing = [col for col in REQUIRED_CSV_COLUMNS if col not in present_cols]
+    return missing
 
 
 # =====================================================================
@@ -72,7 +95,10 @@ def get_vector_store():
     )
 
 
-def load_documents_from_csv(csv_path: str = CSV_PATH) -> Tuple[List[Any], List[str]]:
+def load_documents_from_csv(
+    csv_path: str = CSV_PATH,
+    failed_rows: Optional[List[dict]] = None,
+) -> Tuple[List[Any], List[str]]:
     """Membaca CSV dan mengonversi ke list Document LangChain."""
     if not os.path.exists(csv_path):
         raise FileNotFoundError(f"File dataset tidak ditemukan di: {csv_path}")
@@ -80,23 +106,48 @@ def load_documents_from_csv(csv_path: str = CSV_PATH) -> Tuple[List[Any], List[s
     from langchain_core.documents import Document
 
     df = pd.read_csv(csv_path)
+    df.columns = [str(c).strip() for c in df.columns]
     documents = []
     ids = []
 
-    for _, row in df.iterrows():
-        doc_id = str(row["id"])
-        content = str(row["comment"])
-        metadata = {
-            "id": int(row["id"]),
-            "timestamp": str(row["timestamp"]),
-            "platform": str(row["platform"]),
-            "username": str(row["username"]),
-            "sentiment": str(row["sentiment"]),
-            "topic": str(row["topic"]),
-            "likes": int(row["likes"]),
-        }
-        documents.append(Document(page_content=content, metadata=metadata))
-        ids.append(doc_id)
+    for row_idx, row in df.iterrows():
+        csv_row_num = int(row_idx) + 2  # Baris 1 adalah header
+        raw_id = row.get("id")
+        try:
+            if pd.isna(row["comment"]) or not str(row["comment"]).strip():
+                raise ValueError("Kolom 'comment' kosong")
+            if pd.isna(row["id"]):
+                raise ValueError("Kolom 'id' kosong")
+            if pd.isna(row["likes"]):
+                raise ValueError("Kolom 'likes' kosong")
+
+            comment_id = int(row["id"])
+            likes_val = int(row["likes"])
+            doc_id = str(comment_id)
+            content = str(row["comment"])
+            metadata = {
+                "id": comment_id,
+                "timestamp": "" if pd.isna(row["timestamp"]) else str(row["timestamp"]),
+                "platform": "" if pd.isna(row["platform"]) else str(row["platform"]),
+                "username": "" if pd.isna(row["username"]) else str(row["username"]),
+                "sentiment": "" if pd.isna(row["sentiment"]) else str(row["sentiment"]),
+                "topic": "" if pd.isna(row["topic"]) else str(row["topic"]),
+                "likes": likes_val,
+            }
+            documents.append(Document(page_content=content, metadata=metadata))
+            ids.append(doc_id)
+        except Exception as e:
+            if failed_rows is not None:
+                failed_rows.append(
+                    {
+                        "row": csv_row_num,
+                        "id": None if pd.isna(raw_id) else str(raw_id),
+                        "reason": str(e),
+                    }
+                )
+                logger.warning(f"Baris CSV {csv_row_num} (id={raw_id}) gagal diproses: {e}")
+                continue
+            raise
 
     return documents, ids
 
@@ -130,6 +181,8 @@ def ingest_csv_to_opensearch(
     index_name: str = "social-media-sentiments",
     base_url: str = OPENSEARCH_BASE_URL,
     ollama_url: str = OLLAMA_BASE_URL,
+    doc_id_prefix: Optional[str] = None,
+    report: Optional[dict] = None,
 ) -> int:
     """
     Mengindeks seluruh data komentar CSV ke dalam OpenSearch k-NN vector index.
@@ -143,47 +196,50 @@ def ingest_csv_to_opensearch(
 
     D-05: komentar yang lebih panjang dari COMMENT_CHUNK_MAX_CHARS
     dipecah per kalimat (app/preprocessing.split_long_comment).
-    Dokumen tunggal ber-id "comment-<id>", komentar yang terpecah
-    ber-id "comment-<id>--01", "--02", dst., dengan metadata
+    Dokumen tunggal ber-id "comment-<id>" (atau "<doc_id_prefix>-<id>"),
+    komentar yang terpecah ber-id "...--01", "--02", dst., dengan metadata
     chunk_index/chunk_count.
     """
     if not os.path.exists(csv_path):
         logger.warning(f"File CSV tidak ditemukan di: {csv_path}")
         return 0
 
-    df = pd.read_csv(csv_path)
+    failed_rows: List[dict] = []
+    documents, _ = load_documents_from_csv(csv_path, failed_rows=failed_rows)
     slang_dict = load_slang_dict(SLANG_DICT_PATH)
     logger.info(f"[OpenSearch] Kamus slang dimuat: {len(slang_dict)} istilah dari {SLANG_DICT_PATH}")
     vs = VectorStore(base_url=base_url, index_name=index_name)
     logger.info(f"[OpenSearch] Memastikan index '{index_name}' siap...")
     vs.ensure_index(index_name=index_name)
 
-    ingested = 0
-    for _, row in df.iterrows():
-        if pd.isna(row["comment"]) or not str(row["comment"]).strip():
-            logger.warning(f"Baris id {row.get('id')} kosong, dilewati.")
-            continue
-        comment_id = int(row["id"])
-        original_text = str(row["comment"])
+    prefix = doc_id_prefix or "comment"
+    ingested_chunks = 0
+    ingested_docs = 0
+
+    for doc in documents:
+        meta = doc.metadata
+        comment_id = int(meta["id"])
+        original_text = str(doc.page_content)
         base_metadata = {
             "id": comment_id,
-            "timestamp": str(row["timestamp"]),
-            "platform": str(row["platform"]),
-            "username": str(row["username"]),
-            "sentiment": str(row["sentiment"]),
-            "topic": str(row["topic"]),
-            "likes": int(row["likes"]),
+            "timestamp": str(meta["timestamp"]),
+            "platform": str(meta["platform"]),
+            "username": str(meta["username"]),
+            "sentiment": str(meta["sentiment"]),
+            "topic": str(meta["topic"]),
+            "likes": int(meta["likes"]),
             "preprocessed": True,
         }
         chunks = split_long_comment(original_text, max_chars=COMMENT_CHUNK_MAX_CHARS)
+        doc_succeeded = False
 
         for chunk_index, chunk_text in enumerate(chunks):
             normalized = normalize_comment(chunk_text, slang_dict)
             emb_text = normalized if normalized.strip() else chunk_text
             if len(chunks) == 1:
-                doc_id = f"comment-{comment_id}"
+                doc_id = f"{prefix}-{comment_id}"
             else:
-                doc_id = f"comment-{comment_id}--{chunk_index + 1:02d}"
+                doc_id = f"{prefix}-{comment_id}--{chunk_index + 1:02d}"
             metadata = dict(base_metadata)
             metadata.update(
                 {
@@ -202,12 +258,31 @@ def ingest_csv_to_opensearch(
                     embedding=emb,
                     metadata=metadata,
                 )
-                ingested += 1
+                ingested_chunks += 1
+                doc_succeeded = True
             except Exception as e:
                 logger.error(f"[OpenSearch] Gagal mengindeks {doc_id}: {e}")
+                failed_rows.append(
+                    {
+                        "id": str(comment_id),
+                        "doc_id": doc_id,
+                        "reason": str(e),
+                    }
+                )
 
-    logger.info(f"[OpenSearch] Sukses mengindeks {ingested} dokumen komentar ke index '{index_name}'.")
-    return ingested
+        if doc_succeeded:
+            ingested_docs += 1
+
+    if report is not None:
+        report["documents_ingested"] = ingested_docs
+        report["chunks_ingested"] = ingested_chunks
+        report["failed_rows"] = failed_rows
+        report["doc_id_prefix"] = prefix
+
+    logger.info(
+        f"[OpenSearch] Sukses mengindeks {ingested_chunks} chunk ({ingested_docs} komentar) ke index '{index_name}'."
+    )
+    return ingested_chunks
 
 
 def main():

@@ -1,4 +1,5 @@
 fastapi>=0.115.0
+python-multipart>=0.0.9
 uvicorn[standard]>=0.32.0
 httpx>=0.27.0
 pydantic>=2.9.0
@@ -13,3 +14,10 @@ streamlit==1.40.0
 pyarrow<19.0.0
 pypdf==5.1.0
 opensearch-py>=2.4.0
+# Modul 20 — reranker cross-encoder (PIN CPU-only: torch polos menarik varian
+# CUDA ~8 GB yang tidak terpakai; dengan pin +cpu image api ~1.6 GB)
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch==2.6.0+cpu
+sentence-transformers==3.2.1
+# Modul 23 — data operasional PostgreSQL (app/db.py)
+psycopg[binary]==3.2.3

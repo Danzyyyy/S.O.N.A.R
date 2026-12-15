@@ -1,17 +1,26 @@
-﻿import json
+import json
 import logging
 import os
-from typing import List, Optional
+import re
+from html import escape as html_escape
+from datetime import datetime, timezone
+from typing import List, Literal, Optional
 
 import httpx
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from app.embeddings import embed_text
+from app.ingest import ingest_knowledge_base
 from app.router import route_query
+from app.reranker import Reranker
 from app.vector_store import VectorStore
+from app.preprocessing import load_slang_dict, normalize_comment
+from psycopg.rows import dict_row
+
+from app.db import get_connection, get_write_connection
 
 logger = logging.getLogger(__name__)
 # Fase 2a: log rute router harus terlihat di docker logs (root logger
@@ -21,6 +30,32 @@ logging.basicConfig(level=logging.INFO,
 # Redam log library (httpx/opensearch) supaya docker logs tetap bisa dibaca.
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("opensearch").setLevel(logging.WARNING)
+
+# Normalisasi query (langkah setelah M18-M20): kamus slang D-04 dimuat
+# sekali di level modul. Fail-open: kalau file kamus tidak ada, pakai
+# dict kosong dan chat tetap jalan tanpa normalisasi.
+# (Diletakkan setelah logger didefinisikan, bukan tepat setelah import,
+# supaya logger.warning di except tidak NameError.)
+QUERY_NORMALIZE_ENABLED = os.environ.get("QUERY_NORMALIZE_ENABLED", "true").lower() == "true"
+try:
+    _SLANG_DICT = load_slang_dict() if QUERY_NORMALIZE_ENABLED else {}
+except Exception as _slang_err:
+    logger.warning(f"Kamus slang gagal dimuat ({_slang_err}); lanjut tanpa normalisasi query.")
+    _SLANG_DICT = {}
+
+
+def normalize_query(query: str) -> str:
+    """Normalisasi satu query chat dengan kamus slang D-04.
+
+    Dipakai HANYA untuk retrieval (embedding, BM25, hybrid, rerank).
+    Kembalikan query asli bila normalisasi mati atau kamus kosong.
+    """
+    if not QUERY_NORMALIZE_ENABLED or not _SLANG_DICT:
+        return query
+    if not query or not query.strip():
+        return query
+    normalized = normalize_comment(query, _SLANG_DICT)
+    return normalized or query
 
 OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434").rstrip("/")
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.2:3b")
@@ -41,6 +76,11 @@ CHAT_TIMEOUT = 180.0
 CHAT_MAX_TOKENS = 512
 EMBED_MODEL = os.getenv("EMBED_MODEL", "nomic-embed-text")
 KNOWLEDGE_BASE_PATH = os.environ.get("KNOWLEDGE_BASE_PATH", "/app/knowledge-base")
+UPLOAD_CSV_DIR = os.environ.get("UPLOAD_CSV_DIR", "data/uploads")
+UPLOAD_MAX_BYTES = 10 * 1024 * 1024  # 10 MB
+ALLOWED_SOP_EXTENSIONS = {".md", ".pdf", ".txt"}
+ALLOWED_CSV_EXTENSIONS = {".csv"}
+ALLOWED_UPLOAD_EXTENSIONS = ALLOWED_SOP_EXTENSIONS | ALLOWED_CSV_EXTENSIONS
 
 app = FastAPI(
     title="S.O.N.A.R Social Media & Academic Chatbot API",
@@ -68,6 +108,17 @@ class ChatRequest(BaseModel):
     history: Optional[List[MessageItem]] = Field(default=[], description="Riwayat percakapan sebelumnya")
     temperature: Optional[float] = Field(default=0.2, ge=0.0, le=1.0, description="Kreativitas model LLM")
     model: Optional[str] = Field(default=None, description="Nama model Ollama yang dipilih pengguna")
+    # Modul 18/19: metode retrieval. "hybrid" (RRF BM25+vector) adalah default.
+    # "bm25" leksikal tanpa embedding; "vector" k-NN semantik.
+    search_method: Literal["vector", "bm25", "hybrid"] = "hybrid"
+    # Modul 20: reranking cross-encoder, independen dari search_method.
+    use_reranking: bool = True
+    # Normalisasi query dengan kamus slang D-04 sebelum retrieval.
+    # Default True; matikan (False) hanya untuk perbandingan evaluasi.
+    normalize_query: bool = True
+    # M14 grounding: matikan RAG per-request. False = lewati retrieval
+    # sepenuhnya (tanpa embed/search) dan jawab dari pengetahuan umum.
+    use_rag: bool = True
 
 
 class ChatResponse(BaseModel):
@@ -95,10 +146,39 @@ class SearchQueryResponse(BaseModel):
     results: List[SearchHitItem]
 
 
+class UploadResponse(BaseModel):
+    status: str
+    filename: str
+    saved_path: str
+    file_type: str
+    index_name: str
+    documents_ingested: int
+    chunks_ingested: int
+    index_count_before: int
+    index_count_after: int
+    doc_id_prefix: Optional[str] = None
+    failed_rows: List[dict] = Field(default_factory=list)
+
+
 def _truncate(text: str, max_chars: int = SNIPPET_MAX_CHARS) -> str:
     if len(text) <= max_chars:
         return text
     return text[:max_chars].rstrip() + "\n... (dipotong, dokumen lengkap ada di knowledge-base)"
+
+
+# Modul 20 — Reranker (instance module-level, dimuat sekali saat api start).
+# RERANK_ENABLED=false mematikan reranking di level server (kill-switch),
+# menang di atas use_reranking per-request. Bila model gagal dimuat, api
+# tetap jalan tanpa reranking (fail-open) dan mencatat warning.
+RERANK_ENABLED = os.environ.get("RERANK_ENABLED", "true").lower() == "true"
+RERANK_MODEL = os.environ.get("RERANK_MODEL", "BAAI/bge-reranker-base")
+reranker = None
+if RERANK_ENABLED:
+    try:
+        reranker = Reranker(model_name=RERANK_MODEL)
+    except Exception as _rerank_err:
+        logger.warning(f"Reranker gagal dimuat ({_rerank_err}); lanjut tanpa reranking.")
+        reranker = None
 
 
 def retrieve_relevant_context(
@@ -106,21 +186,40 @@ def retrieve_relevant_context(
     k_sop: int = RAG_TOP_K_SOP,
     k_comments: int = RAG_TOP_K_COMMENTS,
     min_score: float = RAG_MIN_SCORE,
+    search_method: str = "vector",
+    use_reranking: bool = False,
+    normalize_query_flag: bool = True,
 ) -> List[dict]:
     """Mengambil dokumen relevan dari OpenSearch untuk RAG context injection.
 
-    Mencari di dua index sekaligus dengan satu embedding yang sama: SOP di
-    ``knowledge-base`` dan komentar netizen di ``social-media-sentiments``.
-    Setiap hasil ditandai ``kind`` = "sop" / "comment" dan skor di bawah
-    ``min_score`` dibuang. Kalau satu index gagal, index lain tetap dipakai.
+    Mencari di dua index sekaligus: SOP di ``knowledge-base`` dan komentar
+    netizen di ``social-media-sentiments``. Setiap hasil ditandai ``kind`` =
+    "sop" / "comment" dan skor di bawah ``min_score`` dibuang. Kalau satu
+    index gagal, index lain tetap dipakai.
+
+    Metode retrieval (Modul 18/19/20):
+      - "vector": k-NN semantik (default sampai Modul 19).
+      - "bm25": leksikal BM25, TANPA memanggil embed_text().
+      - "hybrid": RRF atas BM25 + vector (Modul 19).
+    Bila ``use_reranking`` True dan reranker tersedia (Modul 20), tiap index
+    diambil pool 20 kandidat lalu di-rerank ke k masing-masing.
     """
     if not query or not query.strip():
         return []
-    try:
-        query_vec = embed_text(query, base_url=OLLAMA_BASE_URL, model=EMBED_MODEL)
-    except Exception as e:
-        logger.debug(f"Retrieval context fallback (Ollama tidak dapat diakses): {e}")
-        return []
+    if search_method not in ("vector", "bm25", "hybrid"):
+        raise ValueError(f"search_method tidak dikenal: {search_method!r}")
+    # Normalisasi query: query ternormalisasi dipakai untuk SEMUA jalur
+    # retrieval di bawah (embed, BM25, hybrid, rerank). Query asli
+    # tetap dipakai pemanggil untuk prompt LLM dan router.
+    retrieval_query = normalize_query(query) if normalize_query_flag else query
+    query_vec = None
+    if search_method != "bm25":
+        try:
+            query_vec = embed_text(retrieval_query, base_url=OLLAMA_BASE_URL, model=EMBED_MODEL)
+        except Exception as e:
+            logger.debug(f"Retrieval context fallback (Ollama tidak dapat diakses): {e}")
+            return []
+    do_rerank = bool(use_reranking) and reranker is not None
     results: List[dict] = []
     for index_name, k, kind in (
         (OPENSEARCH_INDEX, k_sop, "sop"),
@@ -128,7 +227,17 @@ def retrieve_relevant_context(
     ):
         try:
             vs = VectorStore(base_url=OPENSEARCH_BASE_URL, index_name=index_name)
-            hits = vs.search(index_name, query_vec, k=k)
+            pool = 20 if do_rerank else k
+            if search_method == "bm25":
+                hits = vs.search_bm25(retrieval_query, index_name=index_name, top_k=pool)
+            elif search_method == "hybrid":
+                hits = vs.search_hybrid(
+                    retrieval_query, query_vec, index_name=index_name, top_k=pool
+                )
+            else:
+                hits = vs.search(index_name, query_vec, k=pool)
+            if do_rerank:
+                hits = reranker.rerank(retrieval_query, hits, top_k=k)
             for h in hits:
                 if float(h.get("score") or 0.0) < min_score:
                     continue
@@ -139,6 +248,124 @@ def retrieve_relevant_context(
         except Exception as e:
             logger.debug(f"Retrieval {kind} gagal ({index_name}): {e}")
     return results
+
+
+# M14 grounding (RAG Chain): tiga system prompt + label [source].
+# - SYSTEM_PROMPT_RAG: jawab HANYA dari konteks yang diberikan.
+# - SYSTEM_PROMPT_NO_CONTEXT: retrieval kosong/gagal -> jujur bilang
+#   tidak ada data insiden yang relevan, jangan mengarang akar masalah.
+# - SYSTEM_PROMPT_RAG_OFF: user sengaja mematikan RAG -> jawab dari
+#   pengetahuan umum, jangan berpura-pura tahu detail SOP.
+# top_k tetap seperti sekarang: SOP top 3, komentar top 5
+# (RAG_TOP_K_SOP / RAG_TOP_K_COMMENTS), chunk-level, bukan dokumen.
+SYSTEM_PROMPT_BASE = (
+    "Anda adalah S.O.N.A.R AI, asisten analis media sosial dan komunikasi publik profesional. "
+    "Berikan jawaban yang jelas, solutif, analitis, dan ramah menggunakan bahasa Indonesia yang baik."
+)
+
+SYSTEM_PROMPT_RAG = SYSTEM_PROMPT_BASE + (
+    "\n\nAturan grounding (WAJIB):\n"
+    "- Jawab HANYA berdasarkan konteks referensi di bawah ini (SOP pendukung dan komentar media sosial). "
+    "Jangan menambahkan fakta, angka, atau langkah yang tidak ada di konteks.\n"
+    "- Setiap fakta penting harus bisa ditelusuri ke sumbernya - sebutkan sumbernya (nama file SOP atau id komentar) "
+    "saat menyampaikan fakta tersebut.\n"
+    "- Jawablah dari konteks: cari angka, langkah, atau pernyataan di konteks yang menjawab pertanyaan, lalu sampaikan beserta sumbernya. "
+    "Hanya bila setelah memeriksa seluruh konteks tidak ada satu pun bagian yang menjawab pertanyaan, katakan dengan jujur bahwa "
+    "dokumen yang tersedia tidak memuat jawaban atas pertanyaan ini. Jangan mengarang akar masalah, penyebab, atau solusi.\n"
+    "- Komentar media sosial adalah bukti netizen, bukan SOP resmi: bedakan dengan jelas antara apa kata SOP dan apa kata komentar.\n"
+    "- Bila konteks berisi SOP dan komentar yang bertentangan, utamakan SOP dan sebutkan perbedaannya."
+)
+
+SYSTEM_PROMPT_NO_CONTEXT = SYSTEM_PROMPT_BASE + (
+    "\n\nTidak ada dokumen yang relevan ditemukan di SOP maupun komentar media sosial untuk pertanyaan ini.\n"
+    "Aturan (WAJIB):\n"
+    "- Katakan dengan jujur bahwa tidak ada data insiden yang relevan di dokumen yang tersedia.\n"
+    "- Jangan mengarang akar masalah, penyebab, angka, atau isi SOP.\n"
+    "- Boleh menyarankan langkah umum yang aman dan netral (misalnya memeriksa kembali nanti, menghubungi layanan "
+    "pelanggan resmi, atau mencatat detail kejadian) tanpa mengklaim itu sebagai penyebab atau solusi dari insiden yang ditanyakan.\n"
+    "- Bila pertanyaan di luar topik insiden media sosial/SOP, jawab singkat dari pengetahuan umum dan sebutkan bahwa itu bukan dari dokumen internal."
+)
+
+SYSTEM_PROMPT_RAG_OFF = SYSTEM_PROMPT_BASE + (
+    "\n\nMode pencarian dokumen internal sedang DIMATIKAN atas permintaan pengguna saat ini.\n"
+    "Aturan (WAJIB):\n"
+    "- Jawab berdasarkan pengetahuan umum saja.\n"
+    "- Jangan berpura-pura tahu detail SOP, angka, atau kebijakan spesifik S.O.N.A.R - kamu tidak diberi konteks dokumen apa pun.\n"
+    "- Bila relevan, ingatkan bahwa jawaban akan lebih akurat dan spesifik kalau mode pencarian dokumen dinyalakan kembali."
+)
+
+
+def _format_rag_context(docs: List[dict]) -> str:
+    """Susun konteks RAG dengan label [source] per chunk.
+
+    SOP: nama file sumber (metadata.source). Komentar: id dokumen
+    (comment-<id> atau comment-<id>--NN) + platform/sentimen/topik.
+    Dipakai chat_endpoint, chat_stream_endpoint, dan harness M22
+    (app/run_evaluation.py) supaya format konteks selalu sama.
+    """
+    sop_docs = [d for d in docs if d.get("kind") == "sop"]
+    comment_docs = [d for d in docs if d.get("kind") == "comment"]
+    sections = []
+    if sop_docs:
+        snippets = []
+        for i, d in enumerate(sop_docs, 1):
+            src = d.get("metadata", {}).get("source", f"Dokumen #{i}")
+            snippets.append(
+                f"[source: {src} | skor {float(d.get('score') or 0):.2f}]\n{d.get('text', '')}"
+            )
+        sections.append("SOP pendukung:\n" + "\n\n".join(snippets))
+    if comment_docs:
+        snippets = []
+        for i, d in enumerate(comment_docs, 1):
+            m = d.get("metadata", {}) or {}
+            doc_id = d.get("id") or m.get("id") or f"komentar #{i}"
+            snippets.append(
+                f"[source: {doc_id} | {m.get('platform', '?')} | {m.get('sentiment', '?')} | "
+                f"{m.get('topic', '?')} | {m.get('likes', 0)} likes | "
+                f"@{m.get('username', '?')}] {d.get('text', '')}"
+            )
+        sections.append(
+            "Komentar media sosial (bukti netizen, jangan dikarang di luar ini):\n"
+            + "\n".join(snippets)
+        )
+    rag_context = "\n\n".join(sections)
+    if len(rag_context) > CONTEXT_MAX_CHARS:
+        rag_context = rag_context[:CONTEXT_MAX_CHARS].rstrip() + "\n... (konteks dipotong)"
+    return rag_context
+
+
+def prepare_chat_grounding(payload: ChatRequest, user_query: str, route_info: dict) -> tuple[str, str]:
+    """Tentukan system prompt + konteks RAG untuk satu pertanyaan chat.
+
+    Mengembalikan (system_content, rag_context). Empat jalur (M14):
+      - use_rag=False -> prompt RAG_OFF, retrieval TIDAK dipanggil.
+      - route DIRECT_CHAT -> prompt dasar, tanpa retrieval (sapaan /
+        obrolan ringan; keputusan router, bukan kegagalan retrieval).
+      - use_rag=True + docs ditemukan -> prompt RAG + konteks berlabel.
+      - use_rag=True + docs kosong/gagal -> prompt NO_CONTEXT.
+    retrieve_relevant_context sudah fail-open (gagal embed/index -> []),
+    jadi jalur NO_CONTEXT juga menutup kasus OpenSearch tak terjangkau
+    atau index kosong - tanpa 500.
+    """
+    if not payload.use_rag:
+        return SYSTEM_PROMPT_RAG_OFF, ""
+    if not user_query or route_info.get("route") == "DIRECT_CHAT":
+        return SYSTEM_PROMPT_BASE, ""
+    docs = retrieve_relevant_context(
+        user_query,
+        search_method=payload.search_method,
+        use_reranking=payload.use_reranking,
+        normalize_query_flag=payload.normalize_query,
+    )
+    if not docs:
+        return SYSTEM_PROMPT_NO_CONTEXT, ""
+    rag_context = _format_rag_context(docs)
+    system_content = (
+        SYSTEM_PROMPT_RAG
+        + f"\n\nBerikut adalah konteks referensi / SOP pendukung yang relevan:\n{rag_context}\n\n"
+        "Gunakan referensi di atas untuk memberikan jawaban yang akurat dan berbasis fakta."
+    )
+    return system_content, rag_context
 
 
 @app.get("/health", tags=["Status"])
@@ -253,58 +480,20 @@ async def chat_endpoint(payload: ChatRequest):
                 user_query = m.content
                 break
 
-    # Fase 2a ΓÇö Router: tentukan rute sebelum retrieval (WEB_SEARCH
-    # belum didukung, diperlakukan sebagai VECTORSTORE di router.py)
+    # Fase 2a - Router: tentukan rute sebelum retrieval (WEB_SEARCH
+    # belum didukung, diperlakukan sebagai VECTORSTORE di router.py).
+    # use_rag=False: router tidak dipanggil - rutenya tidak relevan
+    # karena retrieval dilewati sepenuhnya (M14).
     route_info = {"route": "VECTORSTORE", "topic": "OTHER", "fallback": True}
-    if user_query:
+    if user_query and payload.use_rag:
         route_info = route_query(user_query, OLLAMA_BASE_URL)
         logger.info("Router: route=%s topic=%s fallback=%s",
                     route_info.get("route"), route_info.get("topic"),
                     route_info.get("fallback"))
 
-    # RAG Retrieval dari OpenSearch (SOP + komentar medsos, dikelompokkan)
-    # DIRECT_CHAT melewati retrieval: jawab tanpa konteks SOP/komentar.
-    rag_context = ""
-    if user_query and route_info.get("route") != "DIRECT_CHAT":
-        docs = retrieve_relevant_context(user_query)
-        if docs:
-            sop_docs = [d for d in docs if d.get("kind") == "sop"]
-            comment_docs = [d for d in docs if d.get("kind") == "comment"]
-            sections = []
-            if sop_docs:
-                snippets = []
-                for i, d in enumerate(sop_docs, 1):
-                    src = d.get("metadata", {}).get("source", f"Dokumen #{i}")
-                    snippets.append(
-                        f"[{i}. Sumber: {src} | skor {float(d.get('score') or 0):.2f}]\n{d.get('text', '')}"
-                    )
-                sections.append("SOP pendukung:\n" + "\n\n".join(snippets))
-            if comment_docs:
-                snippets = []
-                for i, d in enumerate(comment_docs, 1):
-                    m = d.get("metadata", {}) or {}
-                    snippets.append(
-                        f"[{i}. {m.get('platform', '?')} | {m.get('sentiment', '?')} | "
-                        f"{m.get('topic', '?')} | {m.get('likes', 0)} likes | "
-                        f"@{m.get('username', '?')}] {d.get('text', '')}"
-                    )
-                sections.append(
-                    "Komentar media sosial (bukti netizen, jangan dikarang di luar ini):\n"
-                    + "\n".join(snippets)
-                )
-            rag_context = "\n\n".join(sections)
-            if len(rag_context) > CONTEXT_MAX_CHARS:
-                rag_context = rag_context[:CONTEXT_MAX_CHARS].rstrip() + "\n... (konteks dipotong)"
-
-    system_content = (
-        "Anda adalah S.O.N.A.R AI, asisten analis media sosial dan komunikasi publik profesional. "
-        "Berikan jawaban yang jelas, solutif, analitis, dan ramah menggunakan bahasa Indonesia yang baik."
-    )
-    if rag_context:
-        system_content += (
-            f"\n\nBerikut adalah konteks referensi / SOP pendukung yang relevan:\n{rag_context}\n\n"
-            "Gunakan referensi di atas untuk memberikan jawaban yang akurat dan berbasis fakta."
-        )
+    # M14 grounding: switch use_rag + 3 prompt + fallback + label [source].
+    # prepare_chat_grounding memanggil retrieval hanya bila perlu.
+    system_content, _rag_context = prepare_chat_grounding(payload, user_query, route_info)
 
     # Tambahkan system prompt
     messages.append({
@@ -376,58 +565,20 @@ async def chat_stream_endpoint(payload: ChatRequest):
                 user_query = m.content
                 break
 
-    # Fase 2a ΓÇö Router: tentukan rute sebelum retrieval (WEB_SEARCH
-    # belum didukung, diperlakukan sebagai VECTORSTORE di router.py)
+    # Fase 2a - Router: tentukan rute sebelum retrieval (WEB_SEARCH
+    # belum didukung, diperlakukan sebagai VECTORSTORE di router.py).
+    # use_rag=False: router tidak dipanggil - rutenya tidak relevan
+    # karena retrieval dilewati sepenuhnya (M14).
     route_info = {"route": "VECTORSTORE", "topic": "OTHER", "fallback": True}
-    if user_query:
+    if user_query and payload.use_rag:
         route_info = route_query(user_query, OLLAMA_BASE_URL)
         logger.info("Router: route=%s topic=%s fallback=%s",
                     route_info.get("route"), route_info.get("topic"),
                     route_info.get("fallback"))
 
-    # RAG Retrieval dari OpenSearch (SOP + komentar medsos, dikelompokkan)
-    # DIRECT_CHAT melewati retrieval: jawab tanpa konteks SOP/komentar.
-    rag_context = ""
-    if user_query and route_info.get("route") != "DIRECT_CHAT":
-        docs = retrieve_relevant_context(user_query)
-        if docs:
-            sop_docs = [d for d in docs if d.get("kind") == "sop"]
-            comment_docs = [d for d in docs if d.get("kind") == "comment"]
-            sections = []
-            if sop_docs:
-                snippets = []
-                for i, d in enumerate(sop_docs, 1):
-                    src = d.get("metadata", {}).get("source", f"Dokumen #{i}")
-                    snippets.append(
-                        f"[{i}. Sumber: {src} | skor {float(d.get('score') or 0):.2f}]\n{d.get('text', '')}"
-                    )
-                sections.append("SOP pendukung:\n" + "\n\n".join(snippets))
-            if comment_docs:
-                snippets = []
-                for i, d in enumerate(comment_docs, 1):
-                    m = d.get("metadata", {}) or {}
-                    snippets.append(
-                        f"[{i}. {m.get('platform', '?')} | {m.get('sentiment', '?')} | "
-                        f"{m.get('topic', '?')} | {m.get('likes', 0)} likes | "
-                        f"@{m.get('username', '?')}] {d.get('text', '')}"
-                    )
-                sections.append(
-                    "Komentar media sosial (bukti netizen, jangan dikarang di luar ini):\n"
-                    + "\n".join(snippets)
-                )
-            rag_context = "\n\n".join(sections)
-            if len(rag_context) > CONTEXT_MAX_CHARS:
-                rag_context = rag_context[:CONTEXT_MAX_CHARS].rstrip() + "\n... (konteks dipotong)"
-
-    system_content = (
-        "Anda adalah S.O.N.A.R AI, asisten analis media sosial dan komunikasi publik profesional. "
-        "Berikan jawaban yang jelas, solutif, analitis, dan ramah menggunakan bahasa Indonesia yang baik."
-    )
-    if rag_context:
-        system_content += (
-            f"\n\nBerikut adalah konteks referensi / SOP pendukung yang relevan:\n{rag_context}\n\n"
-            "Gunakan referensi di atas untuk memberikan jawaban yang akurat dan berbasis fakta."
-        )
+    # M14 grounding: switch use_rag + 3 prompt + fallback + label [source].
+    # prepare_chat_grounding memanggil retrieval hanya bila perlu.
+    system_content, _rag_context = prepare_chat_grounding(payload, user_query, route_info)
 
     messages.append({
         "role": "system",
@@ -472,6 +623,458 @@ async def chat_stream_endpoint(payload: ChatRequest):
 
     return StreamingResponse(event_generator(), media_type="text/event-stream")
 
+
+def _slugify_filename(filename: str) -> str:
+    stem = os.path.splitext(os.path.basename(filename))[0].lower()
+    slug = re.sub(r"[^a-z0-9]+", "-", stem).strip("-")
+    return slug or "upload"
+
+
+@app.post("/api/upload", response_model=UploadResponse, tags=["Upload"])
+async def upload_file(file: UploadFile = File(...)):
+    """
+    Upload satu file SOP (.md, .pdf, .txt) atau dataset komentar (.csv)
+    dan langsung memasukkannya ke pipeline ingest OpenSearch.
+    """
+    raw_filename = (file.filename or "").strip()
+    safe_filename = os.path.basename(raw_filename)
+    if not safe_filename:
+        raise HTTPException(status_code=400, detail="Nama file tidak valid atau kosong.")
+
+    ext = os.path.splitext(safe_filename)[1].lower()
+    if ext not in ALLOWED_UPLOAD_EXTENSIONS:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Ekstensi file '{ext or '(tanpa ekstensi)'}' tidak didukung. "
+                f"Hanya menerima file: .md, .pdf, .txt, dan .csv."
+            ),
+        )
+
+    content = await file.read()
+    if len(content) == 0:
+        raise HTTPException(status_code=400, detail="File kosong (0 byte) tidak dapat diproses.")
+
+    if len(content) > UPLOAD_MAX_BYTES:
+        size_mb = len(content) / (1024 * 1024)
+        raise HTTPException(
+            status_code=400,
+            detail=f"Ukuran file ({size_mb:.2f} MB) melebihi batas maksimal 10 MB.",
+        )
+
+    # Routing berdasarkan ekstensi
+    if ext in ALLOWED_SOP_EXTENSIONS:
+        os.makedirs(KNOWLEDGE_BASE_PATH, exist_ok=True)
+        saved_path = os.path.join(KNOWLEDGE_BASE_PATH, safe_filename)
+        with open(saved_path, "wb") as out_f:
+            out_f.write(content)
+
+        vs = VectorStore(base_url=OPENSEARCH_BASE_URL, index_name=OPENSEARCH_INDEX)
+        vs.ensure_index(index_name=OPENSEARCH_INDEX)
+        count_before = vs.count(index_name=OPENSEARCH_INDEX)
+
+        failed_rows: List[dict] = []
+        chunks_ingested = ingest_knowledge_base(
+            file_path=saved_path,
+            vector_store=vs,
+            base_url=OLLAMA_BASE_URL,
+            embed_model=EMBED_MODEL,
+            index_name=OPENSEARCH_INDEX,
+            errors=failed_rows,
+        )
+        count_after = vs.count(index_name=OPENSEARCH_INDEX)
+        documents_ingested = 1 if chunks_ingested > 0 else 0
+
+        return UploadResponse(
+            status="success" if chunks_ingested > 0 else "partial_or_empty",
+            filename=safe_filename,
+            saved_path=saved_path,
+            file_type="sop",
+            index_name=OPENSEARCH_INDEX,
+            documents_ingested=documents_ingested,
+            chunks_ingested=chunks_ingested,
+            index_count_before=count_before,
+            index_count_after=count_after,
+            doc_id_prefix=None,
+            failed_rows=failed_rows,
+        )
+
+    # CSV upload
+    from ingest import (
+        REQUIRED_CSV_COLUMNS,
+        ingest_csv_to_opensearch,
+        validate_csv_columns,
+    )
+
+    os.makedirs(UPLOAD_CSV_DIR, exist_ok=True)
+    slug = _slugify_filename(safe_filename)
+    timestamp_tag = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S%f")[:17]
+    saved_csv_name = f"{slug}-{timestamp_tag}.csv"
+    saved_path = os.path.join(UPLOAD_CSV_DIR, saved_csv_name)
+
+    with open(saved_path, "wb") as out_f:
+        out_f.write(content)
+
+    # Validasi header CSV sebelum ingest
+    try:
+        missing_cols = validate_csv_columns(saved_path)
+    except Exception as e:
+        if os.path.exists(saved_path):
+            os.remove(saved_path)
+        raise HTTPException(
+            status_code=400,
+            detail=f"File CSV tidak dapat dibaca atau format tidak valid: {e}",
+        )
+
+    if missing_cols:
+        if os.path.exists(saved_path):
+            os.remove(saved_path)
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Kolom wajib CSV tidak lengkap. Kolom yang hilang: {', '.join(missing_cols)}. "
+                f"Kolom wajib: {', '.join(REQUIRED_CSV_COLUMNS)}."
+            ),
+        )
+
+    vs = VectorStore(base_url=OPENSEARCH_BASE_URL, index_name=OPENSEARCH_SOCIAL_INDEX)
+    vs.ensure_index(index_name=OPENSEARCH_SOCIAL_INDEX)
+    count_before = vs.count(index_name=OPENSEARCH_SOCIAL_INDEX)
+
+    doc_id_prefix = f"comment-{slug}-{timestamp_tag}"
+    report: dict = {}
+    ingest_csv_to_opensearch(
+        csv_path=saved_path,
+        index_name=OPENSEARCH_SOCIAL_INDEX,
+        base_url=OPENSEARCH_BASE_URL,
+        ollama_url=OLLAMA_BASE_URL,
+        doc_id_prefix=doc_id_prefix,
+        report=report,
+    )
+    count_after = vs.count(index_name=OPENSEARCH_SOCIAL_INDEX)
+
+    return UploadResponse(
+        status="success" if report.get("chunks_ingested", 0) > 0 else "partial_or_empty",
+        filename=safe_filename,
+        saved_path=saved_path,
+        file_type="csv",
+        index_name=OPENSEARCH_SOCIAL_INDEX,
+        documents_ingested=int(report.get("documents_ingested", 0)),
+        chunks_ingested=int(report.get("chunks_ingested", 0)),
+        index_count_before=count_before,
+        index_count_after=count_after,
+        doc_id_prefix=doc_id_prefix,
+        failed_rows=report.get("failed_rows", []),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Modul 23 / M23 — Data Operasional PostgreSQL
+# ---------------------------------------------------------------------------
+# Data operasional (transaksional, berubah harian) dipisah dari knowledge
+# base (SOP di OpenSearch). Dua role least-privilege sejak awal:
+# sonar_readonly (SELECT saja, untuk tampilan + SQL tool M25) dan
+# sonar_writer (INSERT saja, untuk form di bawah).
+# Pola halaman: S.O.N.A.R tidak memakai Jinja2 (tidak ada app/templates;
+# UI chat juga HTML inline), jadi halaman ini mengikuti pola yang sama —
+# string HTML + .replace() untuk bagian dinamis (bukan f-string, supaya
+# kurung kurawal CSS tidak bentrok).
+# ---------------------------------------------------------------------------
+INSIDEN_TOPIK = ("QRIS timeout", "QRIS double debit", "bug v2.4", "CS lambat", "lainnya")
+INSIDEN_STATUS = ("baru", "investigasi", "selesai", "ditutup")
+SENTIMEN_VALUES = ("positif", "netral", "negatif")
+
+_DATA_OPS_HTML = """<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>S.O.N.A.R — Data Operasional</title>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body { background: #131314; color: #e3e3e3; font-family: 'Plus Jakarta Sans', system-ui, sans-serif; padding: 24px; }
+        .container { max-width: 1100px; margin: 0 auto; }
+        h1 { font-size: 24px; margin-bottom: 6px; }
+        h2 { font-size: 18px; margin: 28px 0 12px; }
+        p.desc { color: #9aa0a6; font-size: 14px; margin-bottom: 16px; }
+        nav { margin-bottom: 20px; font-size: 14px; }
+        nav a { color: #4285f4; text-decoration: none; margin-right: 16px; }
+        .success { background: #14532d; border: 1px solid #22c55e; color: #bbf7d0; padding: 10px 14px; border-radius: 8px; margin-bottom: 16px; font-size: 14px; }
+        form { display: flex; flex-direction: column; gap: 8px; max-width: 480px; margin-bottom: 20px; }
+        form label { font-size: 13px; color: #9aa0a6; }
+        form input, form select { padding: 9px 10px; font-size: 14px; background: #282a2c; color: #e3e3e3; border: 1px solid rgba(255,255,255,0.14); border-radius: 8px; }
+        form button { padding: 10px; font-size: 14px; font-weight: 600; background: #4285f4; color: #fff; border: none; border-radius: 8px; cursor: pointer; }
+        form button:hover { background: #3367d6; }
+        table { width: 100%; border-collapse: collapse; margin-bottom: 8px; font-size: 13px; }
+        th, td { border: 1px solid rgba(255,255,255,0.14); padding: 7px 10px; text-align: left; vertical-align: top; }
+        th { background: #1e1f20; }
+        td { background: #1a1b1c; }
+        .count { color: #9aa0a6; font-size: 13px; margin-bottom: 20px; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>Data Operasional</h1>
+        <p class="desc">Insiden dan komentar terklasifikasi (PostgreSQL). Data ini dipakai SQL tool (M25) dan agent (M24) — bukan knowledge base SOP.</p>
+        <nav><a href="/">Chat</a><a href="/docs" target="_blank">Dokumentasi API (Swagger)</a></nav>
+        __MESSAGE_HTML__
+        <h2>Tambah Insiden</h2>
+        <form action="/data-operasional/insiden" method="post">
+            <label>Topik</label>
+            <select name="topik" required>
+                <option value="QRIS timeout">QRIS timeout</option>
+                <option value="QRIS double debit">QRIS double debit</option>
+                <option value="bug v2.4">bug v2.4</option>
+                <option value="CS lambat">CS lambat</option>
+                <option value="lainnya">lainnya</option>
+            </select>
+            <label>Platform</label>
+            <input type="text" name="platform" placeholder="mis. YouTube / Instagram / TikTok" required>
+            <label>Tanggal kejadian</label>
+            <input type="date" name="tanggal_kejadian" required>
+            <label>Status penanganan</label>
+            <select name="status_penanganan" required>
+                <option value="baru">baru</option>
+                <option value="investigasi">investigasi</option>
+                <option value="selesai">selesai</option>
+                <option value="ditutup">ditutup</option>
+            </select>
+            <label>Sentimen</label>
+            <select name="sentimen" required>
+                <option value="negatif">negatif</option>
+                <option value="netral">netral</option>
+                <option value="positif">positif</option>
+            </select>
+            <label>Ringkasan (opsional)</label>
+            <input type="text" name="ringkasan" placeholder="Ringkasan singkat insiden">
+            <label>Username (opsional)</label>
+            <input type="text" name="username" placeholder="mis. @rudi_pratama">
+            <button type="submit">Tambah Insiden</button>
+        </form>
+        <h2>Daftar Insiden</h2>
+        <table>
+            <thead><tr><th>ID</th><th>Topik</th><th>Platform</th><th>Tanggal</th><th>Status</th><th>Sentimen</th><th>Ringkasan</th><th>Username</th></tr></thead>
+            <tbody>__ROWS_INSIDEN__</tbody>
+        </table>
+        <p class="count">Total: __COUNT_INSIDEN__ insiden</p>
+
+        <h2>Tambah Komentar Terklasifikasi</h2>
+        <form action="/data-operasional/komentar" method="post">
+            <label>Sumber (ID video/postingan)</label>
+            <input type="text" name="sumber" placeholder="mis. video-youtube-qris-002" required>
+            <label>Platform</label>
+            <input type="text" name="platform" placeholder="mis. YouTube / Instagram / TikTok" required>
+            <label>Tanggal</label>
+            <input type="date" name="tanggal" required>
+            <label>Sentimen</label>
+            <select name="sentimen" required>
+                <option value="negatif">negatif</option>
+                <option value="netral">netral</option>
+                <option value="positif">positif</option>
+            </select>
+            <label>Topik</label>
+            <select name="topik" required>
+                <option value="QRIS timeout">QRIS timeout</option>
+                <option value="QRIS double debit">QRIS double debit</option>
+                <option value="bug v2.4">bug v2.4</option>
+                <option value="CS lambat">CS lambat</option>
+                <option value="lainnya">lainnya</option>
+            </select>
+            <label>Username (opsional)</label>
+            <input type="text" name="username" placeholder="mis. @sinta_aja">
+            <label>Isi singkat (opsional)</label>
+            <input type="text" name="isi_singkat" placeholder="Kutipan singkat komentar">
+            <button type="submit">Tambah Komentar</button>
+        </form>
+        <h2>Daftar Komentar Terklasifikasi</h2>
+        <table>
+            <thead><tr><th>ID</th><th>Sumber</th><th>Platform</th><th>Tanggal</th><th>Sentimen</th><th>Topik</th><th>Username</th><th>Isi Singkat</th></tr></thead>
+            <tbody>__ROWS_KOMENTAR__</tbody>
+        </table>
+        <p class="count">Total: __COUNT_KOMENTAR__ komentar</p>
+    </div>
+</body>
+</html>
+"""
+
+
+def _valid_date(value: str) -> bool:
+    try:
+        datetime.strptime(value, "%Y-%m-%d")
+        return True
+    except (ValueError, TypeError):
+        return False
+
+
+def fetch_insiden() -> list[dict]:
+    """Daftar insiden terbaru dulu (role readonly)."""
+    with get_connection() as conn:
+        with conn.cursor(row_factory=dict_row) as cur:
+            cur.execute(
+                "SELECT id, topik, platform, tanggal_kejadian, status_penanganan, "
+                "sentimen, ringkasan, username FROM insiden ORDER BY id DESC"
+            )
+            return cur.fetchall()
+
+
+def fetch_komentar_terklasifikasi() -> list[dict]:
+    """Daftar komentar terklasifikasi terbaru dulu (role readonly)."""
+    with get_connection() as conn:
+        with conn.cursor(row_factory=dict_row) as cur:
+            cur.execute(
+                "SELECT id, sumber, platform, tanggal, sentimen, topik, username, "
+                "isi_singkat FROM komentar_terklasifikasi ORDER BY id DESC"
+            )
+            return cur.fetchall()
+
+
+def _insiden_rows(rows: list[dict]) -> str:
+    if not rows:
+        return '<tr><td colspan="8">Belum ada data insiden.</td></tr>'
+    out = []
+    for r in rows:
+        out.append(
+            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td>"
+            "<td>{}</td><td>{}</td><td>{}</td></tr>".format(
+                r["id"],
+                html_escape(str(r["topik"])),
+                html_escape(str(r["platform"])),
+                html_escape(str(r["tanggal_kejadian"])),
+                html_escape(str(r["status_penanganan"])),
+                html_escape(str(r["sentimen"])),
+                html_escape(str(r["ringkasan"] or "")),
+                html_escape(str(r["username"] or "")),
+            )
+        )
+    return "\n".join(out)
+
+
+def _komentar_rows(rows: list[dict]) -> str:
+    if not rows:
+        return '<tr><td colspan="8">Belum ada data komentar.</td></tr>'
+    out = []
+    for r in rows:
+        out.append(
+            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td>"
+            "<td>{}</td><td>{}</td><td>{}</td></tr>".format(
+                r["id"],
+                html_escape(str(r["sumber"])),
+                html_escape(str(r["platform"])),
+                html_escape(str(r["tanggal"])),
+                html_escape(str(r["sentimen"])),
+                html_escape(str(r["topik"])),
+                html_escape(str(r["username"] or "")),
+                html_escape(str(r["isi_singkat"] or "")),
+            )
+        )
+    return "\n".join(out)
+
+
+def _render_data_ops_page(message: Optional[str], insiden: list[dict], komentar: list[dict]) -> str:
+    message_html = f'<p class="success">{html_escape(message)}</p>' if message else ""
+    return (
+        _DATA_OPS_HTML.replace("__MESSAGE_HTML__", message_html)
+        .replace("__ROWS_INSIDEN__", _insiden_rows(insiden))
+        .replace("__ROWS_KOMENTAR__", _komentar_rows(komentar))
+        .replace("__COUNT_INSIDEN__", str(len(insiden)))
+        .replace("__COUNT_KOMENTAR__", str(len(komentar)))
+    )
+
+
+@app.get("/data-operasional", response_class=HTMLResponse, tags=["Web UI"])
+async def data_operasional_page():
+    """Halaman data operasional: form tambah + tabel daftar (baca via readonly)."""
+    try:
+        insiden = fetch_insiden()
+        komentar = fetch_komentar_terklasifikasi()
+    except Exception as e:
+        logger.warning(f"Gagal membaca data operasional: {e}")
+        raise HTTPException(status_code=503, detail="Database operasional tidak tersedia")
+    return HTMLResponse(content=_render_data_ops_page(None, insiden, komentar))
+
+
+@app.post("/data-operasional/insiden", response_class=HTMLResponse, tags=["Web UI"])
+async def add_insiden(
+    topik: str = Form(...),
+    platform: str = Form(...),
+    tanggal_kejadian: str = Form(...),
+    status_penanganan: str = Form(...),
+    sentimen: str = Form(...),
+    ringkasan: str = Form(""),
+    username: str = Form(""),
+):
+    """Tambah insiden lewat form (tulis via role writer, INSERT saja)."""
+    if (
+        topik not in INSIDEN_TOPIK
+        or status_penanganan not in INSIDEN_STATUS
+        or sentimen not in SENTIMEN_VALUES
+    ):
+        raise HTTPException(status_code=400, detail="Nilai topik/status/sentimen tidak valid")
+    if not platform.strip() or not _valid_date(tanggal_kejadian):
+        raise HTTPException(status_code=400, detail="Platform wajib diisi dan tanggal harus format YYYY-MM-DD")
+    with get_write_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO insiden (topik, platform, tanggal_kejadian, status_penanganan, sentimen, ringkasan, username) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s)",
+                (
+                    topik,
+                    platform.strip(),
+                    tanggal_kejadian,
+                    status_penanganan,
+                    sentimen,
+                    ringkasan.strip() or None,
+                    username.strip() or None,
+                ),
+            )
+        conn.commit()
+    return HTMLResponse(
+        content=_render_data_ops_page(
+            f"Insiden '{topik}' berhasil ditambahkan.",
+            fetch_insiden(),
+            fetch_komentar_terklasifikasi(),
+        )
+    )
+
+
+@app.post("/data-operasional/komentar", response_class=HTMLResponse, tags=["Web UI"])
+async def add_komentar(
+    sumber: str = Form(...),
+    platform: str = Form(...),
+    tanggal: str = Form(...),
+    sentimen: str = Form(...),
+    topik: str = Form(...),
+    username: str = Form(""),
+    isi_singkat: str = Form(""),
+):
+    """Tambah komentar terklasifikasi lewat form (tulis via role writer)."""
+    if topik not in INSIDEN_TOPIK or sentimen not in SENTIMEN_VALUES:
+        raise HTTPException(status_code=400, detail="Nilai topik/sentimen tidak valid")
+    if not sumber.strip() or not platform.strip() or not _valid_date(tanggal):
+        raise HTTPException(status_code=400, detail="Sumber dan platform wajib diisi, tanggal harus format YYYY-MM-DD")
+    with get_write_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO komentar_terklasifikasi (sumber, platform, tanggal, sentimen, topik, username, isi_singkat) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s)",
+                (
+                    sumber.strip(),
+                    platform.strip(),
+                    tanggal,
+                    sentimen,
+                    topik,
+                    username.strip() or None,
+                    isi_singkat.strip() or None,
+                ),
+            )
+        conn.commit()
+    return HTMLResponse(
+        content=_render_data_ops_page(
+            f"Komentar dari '{sumber.strip()}' berhasil ditambahkan.",
+            fetch_insiden(),
+            fetch_komentar_terklasifikasi(),
+        )
+    )
 
 @app.get("/", response_class=HTMLResponse, tags=["Web UI"])
 async def serve_chatbot_ui():
@@ -1424,6 +2027,10 @@ async def serve_chatbot_ui():
             <a href="/docs" target="_blank" class="footer-link-btn">
                 <i data-lucide="book-open" style="width:15px; height:15px;"></i>
                 <span>Dokumentasi API (Swagger)</span>
+            </a>
+            <a href="/data-operasional" class="footer-link-btn">
+                <i data-lucide="database" style="width:15px; height:15px;"></i>
+                <span>Data Operasional</span>
             </a>
         </div>
     </aside>
