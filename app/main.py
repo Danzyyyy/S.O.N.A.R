@@ -1939,12 +1939,18 @@ async def delete_document(name: str):
         if ((hit.get("_source") or {}).get("metadata") or {}).get("source") == safe_name
     ]
     kb_root = Path(KNOWLEDGE_BASE_PATH).resolve()
-    file_path = (kb_root / safe_name).resolve()
-    try:
-        file_path.relative_to(kb_root)
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Nama dokumen tidak valid.")
-    file_present = file_path != kb_root and file_path.is_file()
+    file_path = (
+        next((entry for entry in kb_root.iterdir() if entry.name == safe_name), None)
+        if kb_root.is_dir()
+        else None
+    )
+    if file_path is not None:
+        file_path = file_path.resolve()
+        try:
+            file_path.relative_to(kb_root)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Nama dokumen tidak valid.")
+    file_present = file_path is not None and file_path != kb_root and file_path.is_file()
     if not doc_ids and not file_present:
         raise HTTPException(status_code=404, detail=f"Dokumen '{safe_name}' tidak ditemukan di knowledge base.")
 
