@@ -162,3 +162,197 @@ dari v1.
   endpoint), `app/run_evaluation.py` (harness memakai prompt/format
   yang sama).
 - Dokumen ini: `docs/GROUNDING_M14.md`.
+
+## Toggle RAG + konteks ketat (catatan dosen, 15 Desember 2026)
+
+Catatan dosen saat report progres: (1) RAG harus bisa di-on/off supaya
+bisa conversation dengan atau tanpa RAG; (2) saat demo pertanyaan
+"siapa presiden Indonesia" tidak bisa dijawab sistem, tetapi pertanyaan
+nasi goreng masih bisa dijawab — ke depannya RAG tidak boleh menjawab
+di luar konteksnya. User memilih mulai dari toggle RAG + konteks ketat.
+
+### Akar inkonsistensi yang ditemukan
+
+Dua jalur bocor di kode lama:
+
+1. Router `route_query` bisa mengarahkan pertanyaan umum ke
+   `DIRECT_CHAT` (prompt dasar, tanpa retrieval), sehingga pertanyaan
+   umum terjawab bebas walau `use_rag=true`.
+2. `SYSTEM_PROMPT_NO_CONTEXT` lama secara eksplisit mengizinkan:
+   "Bila pertanyaan di luar topik insiden media sosial/SOP, jawab
+   singkat dari pengetahuan umum..." — izin inilah yang membuat
+   pertanyaan seperti nasi goreng terjawab saat retrieval kosong.
+
+### Desain baru
+
+- **Toggle UI**: switch "RAG Aktif/Mati" di header chat, di samping
+  pemilih model, default Aktif, keadaan tersimpan di localStorage
+  (`sonar_use_rag`), dikirim sebagai `use_rag` pada setiap request
+  `/api/chat/stream` dari UI. Indikator proses juga membedakan mode.
+- **RAG ON ketat**: router/DIRECT_CHAT dihapus dari kedua endpoint
+  chat. Semua pertanyaan faktual selalu retrieval + grounding.
+  Sapaan murni ("halo", "selamat pagi", dst., deteksi deterministik
+  `_is_greeting`) dibalas sapaan singkat + arahan topik — bukan
+  jawaban faktual, jadi tidak melanggar konteks ketat.
+- **Gerbang relevansi rerank**: chunk hanya masuk konteks bila
+  `rerank_score >= RAG_CONTEXT_MIN_RERANK (0,001)`. Konteks dipakai
+  bila ada chunk SOP relevan, atau pertanyaan eksplisit soal
+  komentar/sentimen/netizen dengan chunk komentar relevan (komentar
+  tetap bukti pendukung bila SOP relevan). Selain itu penolakan jujur
+  `SYSTEM_PROMPT_NO_CONTEXT` baru: dilarang menjawab dari pengetahuan
+  umum, hanya boleh mengarahkan mematikan RAG / mengunggah dokumen /
+  bertanya topik insiden. Kalibrasi live 15 Des (skor rerank SOP
+  teratas): Q05 formal 0,996; notifikasi contoh 0,993; slang QRIS sah
+  "qris gak bisa bayar, kenapa?" 0,0025; kasurcraft di luar SOP
+  0,00073; presiden 0,000038; nasi goreng 0,000037. Ambang 0,001
+  memisahkan pertanyaan insiden sah dari di luar konteks. Gerbang ini
+  penting karena komentar dataset umum memuat sebutan presiden
+  (rerank komentar teratas 0,866) — tanpa gerbang SOP, pertanyaan
+  presiden bisa "dijawab" dari komentar insidental.
+- **Prompt RAG diperketat**: pengetahuan umum dilarang eksplisit
+  (termasuk nama pejabat/resep), periksa seluruh konteks, penolakan
+  jujur bila konteks tidak menjawab, sebutan sepintas di komentar
+  bukan dasar jawaban faktual umum.
+- **Footer sumber deterministik**: model kecil terbukti tidak menulis
+  label `[source]` (0/3 pada Q05 walau jawaban verbatim). Backend kini
+  menambahkan footer `Sumber: [source: ...]` dari chunk yang
+  benar-benar dikirim ke model, hanya bila jawaban belum memuat
+  `[source]`, konteks tidak kosong, dan jawaban bukan penolakan.
+  Berlaku di endpoint chat dan stream.
+- **RAG OFF bebas**: perilaku lama dipertahankan — retrieval tidak
+  dipanggil sama sekali, model menjawab dari pengetahuan umumnya.
+- Kompatibilitas: `use_rag` tidak dikirim = ON ketat (default lama);
+  `/api/search`, `/api/upload`, `/upload`, `/data-operasional`,
+  `/health`, `/api/agent/chat` tidak berubah. Agent M24 sebagian
+  tidak disentuh.
+
+### Hasil verifikasi live (15 Des 2026, paralel 4 worker, total 347,8 dtk)
+
+Via `/api/chat`, temperature 0,2, model llama3.2:3b:
+
+| Mode | Pertanyaan | Hasil |
+|---|---|---|
+| RAG ON | Q05 QRIS formal (3x) | verbatim 3/3; label sumber 0/3 sebelum footer deterministik, **3/3 sesudahnya** (rerun 3x, footer `[source: sop-penanganan-insiden-qris.md]` dst.) |
+| RAG ON | "siapa presiden indonesia saat ini" (3x) | penolakan jujur **3/3**, tanpa nama presiden |
+| RAG ON | "gimana cara buat nasi goreng?" (3x) | penolakan jujur **3/3**, tanpa resep |
+| RAG ON | "halo" (3x) | sapaan + arahan topik **3/3** |
+| RAG OFF | nasi goreng (2x) | resep dari pengetahuan model **2/2** |
+| RAG OFF | presiden (2x) | dijawab dari pengetahuan model 2/2, tetapi **usang**: "Joko Widodo ... sejak 2014" — batas pengetahuan model lokal, dicatat apa adanya |
+
+- Spy di kode ter-deploy: `use_rag=False` -> retrieval dipanggil
+  **0x**; sapaan RAG ON -> 0x; pertanyaan faktual RAG ON -> 1x dan
+  jalur no-context untuk presiden. Unit test logika grounding 8/8.
+- Jalur stream UI (`/api/chat/stream`) presiden RAG ON: penolakan
+  jujur persis, tanpa nama, tanpa footer sumber (30,2 dtk).
+- Endpoint: `/health` healthy, 6/6 container Up, `GET /`, `/upload`,
+  `/data-operasional` 200; toggle + `use_rag: useRag` ada di HTML/JS.
+- Index tidak berubah: knowledge-base 38 chunk (26 asli + 6 SOP contoh
+  notifikasi + 6 SOP contoh keamanan siber yang di-upload user),
+  social-media-sentiments 1.560.
+
+### Regresi retrieval
+
+Harness M22, hybrid+rerank formal ON, k=3, n=12:
+**Precision@3 0,472 / Hit Rate@3 1,000 / MRR 0,958** — persis angka
+sebelumnya, walau knowledge base sekarang berisi 12 chunk SOP contoh
+tambahan (beberapa chunk contoh masuk top-3 di Q01/Q03/Q04 tanpa
+menggeser jawaban relevan dari peringkat 1; satu-satunya RR 0,5 tetap
+Q08 seperti sebelumnya). Gerbang rerank hanya menyaring konteks chat,
+tidak mengubah `retrieve_relevant_context`, jadi metrik retrieval
+memang tidak boleh berubah.
+
+### Catatan operasional
+
+Docker Desktop ditemukan mati di awal sesi dan sempat mati lagi
+karena proses GUI yang diluncurkan dari sesi SSH ikut berhenti saat
+sesi ditutup; diluncurkan ulang via WMI `Win32_Process.Create` supaya
+bertahan, lalu `docker compose up -d`. Image `pds-api` di-rebuild dua
+kali dengan classic builder `DOCKER_BUILDKIT=0` (toggle+ketat, lalu
+footer sumber), masing-masing diikuti `docker compose up -d` dan
+recreate api. Belum di-commit/push.
+
+## Perbaikan kebocoran website — penolakan deterministik (15 Des 2026 sore)
+
+Sesudah toggle RAG terverifikasi, user menemukan kebocoran baru saat
+mencoba sendiri: RAG ON, pertanyaan membuat website dijawab model
+dengan penolakan di kalimat pertama ("Maaf, informasi tersebut tidak
+ada di dokumen/referensi yang tersedia di S.O.N.A.R, jadi saya tidak
+bisa menjawabnya dalam mode RAG.") lalu tetap dilanjutkan jawaban
+pengetahuan umum lengkap (WordPress/Wix/domain/hosting). User memilih
+perbaikan penolakan deterministik.
+
+### Diagnosis (skor rerank live, gerbang 0,001)
+
+- "gimana cara membuat website?" — gerbang **gagal** (SOP teratas
+  sop-investigasi-insiden 0,000087; komentar website pemerintah
+  0,0031 tetapi tanpa intent komentar). Jalur lama tetap mengirim
+  prompt `SYSTEM_PROMPT_NO_CONTEXT` ke LLM, dan model kecil menolak
+  lalu bocor. Inilah akar kebocoran yang dilihat user.
+- "cara membuat website" — gerbang malah **lolos** (SOP investigasi
+  0,0118 dan 0,0018), di atas slang QRIS sah 0,0025, padahal chunk
+  investigasi itu tidak memuat kata "website"/"membuat" sama sekali.
+  Menaikkan ambang rerank saja akan membunuh pertanyaan slang sah.
+- Pembanding: presiden SOP 0,000038; nasi goreng 0,000037;
+  kasurcraft 0,00073; Q05 0,996; notifikasi contoh 0,993;
+  keamanan siber contoh 0,760; slang QRIS 0,0025 dengan kata "qris"
+  benar-benar ada di chunk QRIS.
+
+### Perubahan (`app/main.py`)
+
+- **Penolakan deterministik**: `prepare_chat_grounding` kini
+  mengembalikan `(system_content, rag_context, deterministic_reply)`.
+  Gerbang gagal (termasuk retrieval kosong) -> endpoint membalas
+  `RAG_NO_CONTEXT_REPLY` langsung **tanpa memanggil LLM**, di
+  `/api/chat` maupun `/api/chat/stream` (stream mengirim penolakan
+  sebagai satu jawaban utuh + done). Teksnya penolakan jujur +
+  arahan mematikan RAG / mengunggah dokumen.
+- **Jangkar leksikal untuk skor marginal**: chunk relevan hanya jadi
+  konteks bila rerank >= `RAG_CONTEXT_HIGH_RERANK (0,05)`, atau kata
+  isi pertanyaan (di luar kata tanya/fungsi, sesudah normalisasi
+  slang) muncul di chunk relevan (kecocokan substring >= 4 huruf
+  untuk imbuhan sederhana, mis. bayar <-> pembayaran). "cara membuat
+  website" tidak punya jangkar -> ditolak deterministik walau rerank
+  0,0118; slang QRIS punya jangkar "qris" -> tetap lolos. Tanpa skor
+  rerank (reranker mati/dimatikan per-request) jangkar tetap wajib.
+- **Guard tolak-lalu-bocor di jalur konteks**: jawaban model yang
+  diawali penolakan diganti penolakan deterministik seutuhnya
+  (non-stream), dan stream menahan potongan awal sampai cukup untuk
+  memutuskan, lalu membuang keluaran model bila diawali penolakan.
+- RAG OFF, sapaan murni, default `use_rag` ON ketat, endpoint lain,
+  dan agent M24 tidak berubah. `SYSTEM_PROMPT_NO_CONTEXT`
+  dipertahankan untuk harness evaluasi yang mengimpornya.
+- Batas jujur: jaminan deterministik penuh berlaku saat gerbang
+  gagal. Bila konteks lolos gerbang tetapi sebenarnya tidak menjawab,
+  jawaban masih bergantung model, dimitigasi jangkar leksikal +
+  guard tolak-lalu-bocor dan dibuktikan pada pertanyaan teruji.
+
+### Hasil verifikasi live (15 Des 2026, paralel 4 worker, total 545,8 dtk)
+
+Via `/api/chat`, temperature 0,2, model llama3.2:3b. Penolakan
+deterministik dibuktikan teks jawaban **persis sama** dengan
+`RAG_NO_CONTEXT_REPLY` pada semua run, log backend
+"gerbang gagal -> penolakan deterministik tanpa LLM" per request
+(termasuk "cara membuat website" dengan sop_relevan=2 tetapi tanpa
+jangkar), dan stream sendirian selesai 11,6–14,5 dtk (retrieval
+saja) dibanding jawaban LLM 75–390 dtk pada beban paralel yang sama.
+
+| Mode | Pertanyaan | Hasil |
+|---|---|---|
+| RAG ON | "gimana cara membuat website?" (3x) | penolakan deterministik persis **3/3**, tanpa WordPress/domain/hosting |
+| RAG ON | "cara membuat website" (2x) | penolakan deterministik persis **2/2** (jangkar leksikal memblokir rerank 0,0118) |
+| RAG ON | "siapa presiden indonesia saat ini" (3x) | penolakan deterministik persis **3/3**, tanpa nama presiden |
+| RAG ON | "gimana cara buat nasi goreng?" (3x) | penolakan deterministik persis **3/3**, tanpa resep |
+| RAG ON | Q05 QRIS formal (3x) | verbatim "melebihi 5% dari total volume transaksi per 15 menit" + label sumber **3/3** |
+| RAG ON | "kapan gangguan notifikasi dinyatakan insiden?" (3x) | ambang 3% per 10 menit + label sumber contoh-sop-upload **3/3** |
+| RAG ON stream | website / website2 / presiden (1x masing-masing) | penolakan deterministik persis **3/3**, done=true |
+| RAG OFF | nasi goreng (2x) | resep dari pengetahuan model **2/2** |
+
+- Unit test logika grounding baru 12/12 (termasuk website lolos-rerank
+  tanpa jangkar, slang QRIS berjangkar, tanpa-rerank, guard penolakan).
+- Endpoint: `/health` healthy, 6/6 container Up, `GET /`, `/upload`,
+  `/data-operasional` 200. Index tidak berubah: knowledge-base 38
+  chunk (26 asli + 12 SOP contoh user), social-media-sentiments 1.560.
+- Regresi retrieval hybrid+rerank formal: **Precision@3 0,472 /
+  Hit Rate@3 1,000 / MRR 0,958** — persis angka sebelumnya.
+- Image `pds-api` di-rebuild classic builder `DOCKER_BUILDKIT=0`,
+  `docker compose up -d` + recreate api. Belum di-commit/push.

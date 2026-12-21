@@ -89,6 +89,11 @@ services:
       - CHROMA_PORT=8000
       - OLLAMA_BASE_URL=http://ollama:11434
       - OLLAMA_MODEL=llama3.2:3b
+      # Gemini tier gratis (opsional): nilai diambil dari D:\PDS\.env
+      # oleh compose, tidak pernah ditulis di file ini. Kosong = opsi
+      # Gemini menampilkan error jelas, Ollama tetap jalan.
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - GEMINI_MODEL=${GEMINI_MODEL:-gemini-3.5-flash-lite}
       - EMBED_MODEL=nomic-embed-text
       - CSV_PATH=data/social_media_comments.csv
       - KNOWLEDGE_BASE_PATH=/app/knowledge-base

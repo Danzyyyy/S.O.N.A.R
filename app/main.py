@@ -14,7 +14,6 @@ from pydantic import BaseModel, Field
 
 from app.embeddings import embed_text
 from app.ingest import ingest_knowledge_base
-from app.router import route_query
 from app.reranker import Reranker
 from app.vector_store import VectorStore
 from app.preprocessing import load_slang_dict, normalize_comment
@@ -60,6 +59,15 @@ def normalize_query(query: str) -> str:
 
 OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434").rstrip("/")
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.2:3b")
+# Gemini (saran dosen 15 Des 2026): provider generasi ALTERNATIF tier
+# gratis di samping Ollama lokal (default tetap Ollama). Key HANYA dari
+# environment (D:\PDS\.env -> docker-compose), tidak pernah ditulis di
+# kode/log/respons. Embedding tetap Ollama nomic-embed-text lokal.
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
+GEMINI_BASE_URL = os.environ.get(
+    "GEMINI_BASE_URL", "https://generativelanguage.googleapis.com/v1beta"
+).rstrip("/")
 OPENSEARCH_BASE_URL = os.getenv("OPENSEARCH_BASE_URL", "http://localhost:9200").rstrip("/")
 OPENSEARCH_INDEX = os.getenv("OPENSEARCH_INDEX", "knowledge-base")
 OPENSEARCH_SOCIAL_INDEX = os.getenv("OPENSEARCH_SOCIAL_INDEX", "social-media-sentiments")
@@ -71,6 +79,23 @@ OPENSEARCH_SOCIAL_INDEX = os.getenv("OPENSEARCH_SOCIAL_INDEX", "social-media-sen
 RAG_TOP_K_SOP = 3
 RAG_TOP_K_COMMENTS = 5
 RAG_MIN_SCORE = 0.60
+# Gerbang konteks ketat (catatan dosen 15 Des 2026): chunk hanya masuk
+# konteks chat bila skor rerank cross-encoder >= ambang ini. Kalibrasi
+# live 15 Des: Q05 SOP 0,996; slang QRIS sah 0,0025; presiden 0,000038;
+# nasi goreng 0,000037; kasurcraft 0,00073. Ambang 0,001 memisahkan
+# pertanyaan insiden sah dari pertanyaan di luar konteks dokumen.
+# Kebocoran 15 Des sore: "gimana cara membuat website?" gerbang GAGAL
+# (SOP teratas 0,000087) tetapi prompt NO_CONTEXT tetap dikirim ke LLM
+# dan model menolak di kalimat pertama lalu melanjutkan jawaban umum.
+# Varian "cara membuat website" malah LOLOS gerbang (SOP investigasi
+# 0,0118, di atas slang QRIS sah 0,0025) walau chunk-nya tidak memuat
+# kata "website"/"membuat" sama sekali. Karena itu: (a) gerbang gagal
+# -> penolakan deterministik TANPA memanggil LLM; (b) skor marginal
+# (< RAG_CONTEXT_HIGH_RERANK) wajib punya jangkar leksikal, yaitu kata
+# isi pertanyaan muncul di chunk relevan (slang QRIS: "qris" ada di
+# chunk QRIS; website: tidak ada jangkar -> ditolak deterministik).
+RAG_CONTEXT_MIN_RERANK = 0.001
+RAG_CONTEXT_HIGH_RERANK = 0.05
 SNIPPET_MAX_CHARS = 1200
 CONTEXT_MAX_CHARS = 7000
 CHAT_TIMEOUT = 180.0
@@ -108,7 +133,7 @@ class ChatRequest(BaseModel):
     messages: Optional[List[MessageItem]] = Field(default=None, description="Daftar pesan percakapan")
     history: Optional[List[MessageItem]] = Field(default=[], description="Riwayat percakapan sebelumnya")
     temperature: Optional[float] = Field(default=0.2, ge=0.0, le=1.0, description="Kreativitas model LLM")
-    model: Optional[str] = Field(default=None, description="Nama model Ollama yang dipilih pengguna")
+    model: Optional[str] = Field(default=None, description="Model generasi: nama model Ollama lokal, atau id model Gemini (mis. gemini-3.5-flash-lite)")
     # Modul 18/19: metode retrieval. "hybrid" (RRF BM25+vector) adalah default.
     # "bm25" leksikal tanpa embedding; "vector" k-NN semantik.
     search_method: Literal["vector", "bm25", "hybrid"] = "hybrid"
@@ -289,26 +314,50 @@ SYSTEM_PROMPT_BASE = (
 )
 
 SYSTEM_PROMPT_RAG = SYSTEM_PROMPT_BASE + (
-    "\n\nAturan grounding (WAJIB):\n"
+    "\n\nMode RAG AKTIF - konteks ketat (WAJIB):\n"
     "- Jawab HANYA berdasarkan konteks referensi di bawah ini (SOP pendukung dan komentar media sosial). "
-    "Jangan menambahkan fakta, angka, atau langkah yang tidak ada di konteks.\n"
-    "- Setiap fakta penting harus bisa ditelusuri ke sumbernya - sebutkan sumbernya (nama file SOP atau id komentar) "
+    "Pengetahuan umum Anda DILARANG dipakai, termasuk untuk fakta yang Anda ketahui seperti nama pejabat, "
+    "resep masakan, atau pengetahuan umum lain di luar konteks.\n"
+    "- Setiap fakta penting harus bisa ditelusuri ke sumbernya - sebutkan label [source] persis dari konteks "
     "saat menyampaikan fakta tersebut.\n"
-    "- Jawablah dari konteks: cari angka, langkah, atau pernyataan di konteks yang menjawab pertanyaan, lalu sampaikan beserta sumbernya. "
-    "Hanya bila setelah memeriksa seluruh konteks tidak ada satu pun bagian yang menjawab pertanyaan, katakan dengan jujur bahwa "
-    "dokumen yang tersedia tidak memuat jawaban atas pertanyaan ini. Jangan mengarang akar masalah, penyebab, atau solusi.\n"
-    "- Komentar media sosial adalah bukti netizen, bukan SOP resmi: bedakan dengan jelas antara apa kata SOP dan apa kata komentar.\n"
+    "- Jawablah dari konteks: periksa SELURUH konteks, cari angka, langkah, atau pernyataan yang menjawab "
+    "pertanyaan, lalu sampaikan beserta label [source]-nya.\n"
+    "- Bila setelah memeriksa seluruh konteks tidak ada bagian yang menjawab pertanyaan, jawab HANYA dengan "
+    "penolakan jujur bahwa informasi tersebut tidak ada di dokumen/referensi yang tersedia di S.O.N.A.R. "
+    "Jangan menjawab sebagian dari pengetahuan umum, jangan mengarang akar masalah, penyebab, angka, atau solusi.\n"
+    "- Komentar media sosial adalah bukti netizen, bukan SOP resmi: bedakan dengan jelas antara apa kata SOP "
+    "dan apa kata komentar. Sebutan sepintas di komentar bukan dasar untuk menjawab pertanyaan faktual umum.\n"
     "- Bila konteks berisi SOP dan komentar yang bertentangan, utamakan SOP dan sebutkan perbedaannya."
 )
 
 SYSTEM_PROMPT_NO_CONTEXT = SYSTEM_PROMPT_BASE + (
-    "\n\nTidak ada dokumen yang relevan ditemukan di SOP maupun komentar media sosial untuk pertanyaan ini.\n"
+    "\n\nMode RAG AKTIF - konteks ketat (WAJIB): tidak ada dokumen yang relevan ditemukan di SOP maupun "
+    "komentar media sosial untuk pertanyaan ini.\n"
     "Aturan (WAJIB):\n"
-    "- Katakan dengan jujur bahwa tidak ada data insiden yang relevan di dokumen yang tersedia.\n"
-    "- Jangan mengarang akar masalah, penyebab, angka, atau isi SOP.\n"
-    "- Boleh menyarankan langkah umum yang aman dan netral (misalnya memeriksa kembali nanti, menghubungi layanan "
-    "pelanggan resmi, atau mencatat detail kejadian) tanpa mengklaim itu sebagai penyebab atau solusi dari insiden yang ditanyakan.\n"
-    "- Bila pertanyaan di luar topik insiden media sosial/SOP, jawab singkat dari pengetahuan umum dan sebutkan bahwa itu bukan dari dokumen internal."
+    "- Jawab HANYA dengan penolakan jujur, contoh: 'Maaf, informasi tersebut tidak ada di dokumen/referensi "
+    "yang tersedia di S.O.N.A.R, jadi saya tidak bisa menjawabnya dalam mode RAG.'\n"
+    "- DILARANG menjawab pertanyaan itu dari pengetahuan umum, termasuk nama pejabat, resep, atau fakta umum lain, "
+    "walaupun Anda mengetahuinya.\n"
+    "- Jangan mengarang akar masalah, penyebab, angka, isi SOP, atau langkah penanganan.\n"
+    "- Boleh menambahkan satu kalimat arahan netral: matikan RAG untuk jawaban dari pengetahuan umum model, "
+    "unggah dokumen terkait, atau ajukan pertanyaan insiden/SOP. Jangan memberi isi jawaban apa pun."
+)
+
+# Penolakan deterministik (perbaikan kebocoran 15 Des 2026): dikirim
+# langsung oleh backend saat gerbang relevansi gagal, TANPA memanggil
+# LLM, supaya model kecil tidak bisa menolak lalu melanjutkan jawaban
+# pengetahuan umum. SYSTEM_PROMPT_NO_CONTEXT dipertahankan untuk
+# harness evaluasi yang mengimpornya.
+RAG_NO_CONTEXT_REPLY = (
+    "Maaf, informasi tersebut tidak ada di dokumen/referensi yang "
+    "tersedia di S.O.N.A.R, jadi saya tidak bisa menjawabnya dalam "
+    "mode RAG. Matikan RAG untuk jawaban dari pengetahuan umum model, "
+    "atau unggah dokumen terkait lalu tanyakan lagi."
+)
+
+SYSTEM_PROMPT_GREETING = SYSTEM_PROMPT_BASE + (
+    "\n\nPengguna hanya menyapa. Balas sapaan dengan singkat dan ramah, lalu arahkan ke topik yang bisa "
+    "dibantu: analisis insiden, SOP, dan sentimen media sosial. Jangan menyampaikan fakta apa pun."
 )
 
 SYSTEM_PROMPT_RAG_OFF = SYSTEM_PROMPT_BASE + (
@@ -359,23 +408,128 @@ def _format_rag_context(docs: List[dict]) -> str:
     return rag_context
 
 
-def prepare_chat_grounding(payload: ChatRequest, user_query: str, route_info: dict) -> tuple[str, str]:
+_GREETING_RE = re.compile(
+    r"^(halo|hai|hello|hi|hei|permisi|assalamualaikum|selamat\s+"
+    r"(pagi|siang|sore|malam)|pagi|siang|sore|malam)"
+    r"(\s+(kak|bang|mbak|mas|min|admin|sonar|s\.o\.n\.a\.r))?$"
+)
+
+_COMMENT_INTENT_RE = re.compile(
+    r"\b(netizen|komentar|sentimen|warga|publik|media\s+sosial|medsos)\b"
+)
+
+
+def _is_greeting(query: str) -> bool:
+    """Sapaan singkat murni (bukan pertanyaan faktual)."""
+    normalized = re.sub(r"[^a-z\s.]", " ", (query or "").lower())
+    normalized = re.sub(r"\s+", " ", normalized).strip(" .")
+    return bool(_GREETING_RE.match(normalized))
+
+
+_QUERY_STOPWORDS = {
+    "apa", "apakah", "bagaimana", "gimana", "kenapa", "mengapa", "kapan",
+    "berapa", "siapa", "dimana", "cara", "tolong", "jelaskan", "sebutkan",
+    "yang", "dan", "atau", "dari", "untuk", "pada", "dengan", "ini",
+    "itu", "saya", "aku", "kamu", "anda", "tidak", "bisa", "ada",
+    "adalah", "dalam", "saat", "ketika", "kalau", "jika", "dong",
+    "sih", "kok", "lagi", "sudah", "belum", "akan", "harus", "perlu",
+    "mau", "ingin", "tentang", "terkait", "soal", "mengenai",
+    "berdasarkan", "menurut", "gak", "nggak", "ga", "yg", "di", "ke",
+}
+
+
+def _content_tokens(text: str) -> set:
+    """Kata isi (bukan kata tanya/fungsi) dari teks, huruf kecil."""
+    return {
+        tok for tok in re.findall(r"[a-z0-9]+", (text or "").lower())
+        if len(tok) >= 3 and tok not in _QUERY_STOPWORDS
+    }
+
+
+def _has_lexical_anchor(query: str, docs: List[dict]) -> bool:
+    """True bila kata isi pertanyaan benar-benar muncul di chunk relevan.
+
+    Skor rerank marginal saja tidak cukup: "cara membuat website"
+    mendapat SOP investigasi 0,0118 padahal chunk-nya tidak memuat
+    "website"/"membuat". Sebaliknya slang QRIS sah (0,0025) memuat
+    "qris" di chunk QRIS. Kecocokan substring >= 4 huruf menangani
+    imbuhan sederhana (bayar <-> pembayaran, buat <-> membuat).
+    Pertanyaan tanpa kata isi (mis. tindak lanjut "kenapa begitu?")
+    tidak dihukum oleh jangkar ini.
+    """
+    qtokens = _content_tokens(normalize_query(query))
+    if not qtokens:
+        return True
+    for d in docs:
+        ctokens = _content_tokens(d.get("text", ""))
+        for q in qtokens:
+            for c in ctokens:
+                if q == c:
+                    return True
+                if len(q) >= 4 and len(c) >= 4 and (q in c or c in q):
+                    return True
+    return False
+
+
+def _gate_passes(query: str, docs: List[dict]) -> bool:
+    """Chunk relevan boleh jadi konteks: rerank sangat yakin, atau
+    skor marginal dengan jangkar leksikal di chunk-nya."""
+    if any(float(d.get("rerank_score") or 0.0) >= RAG_CONTEXT_HIGH_RERANK
+           for d in docs):
+        return True
+    return _has_lexical_anchor(query, docs)
+
+
+_REFUSAL_START_MARKERS = (
+    "maaf, informasi tersebut tidak ada di dokumen",
+    "informasi tersebut tidak ada di dokumen/referensi",
+    "tidak ada di dokumen/referensi yang tersedia",
+    "tidak memuat jawaban",
+)
+
+
+def _is_refusal_start(text: str) -> bool:
+    """True bila jawaban model DIAWALI penolakan grounding.
+
+    Pola kebocoran model kecil: menolak di kalimat pertama lalu
+    melanjutkan jawaban pengetahuan umum. Bila pola ini terdeteksi
+    pada jalur konteks RAG, seluruh jawaban diganti penolakan
+    deterministik (lihat endpoint chat/stream).
+    """
+    head = (text or "").strip().lower()[:220]
+    return any(marker in head for marker in _REFUSAL_START_MARKERS)
+
+
+def prepare_chat_grounding(
+    payload: ChatRequest, user_query: str, route_info: dict | None = None
+) -> tuple[str, str, str | None]:
     """Tentukan system prompt + konteks RAG untuk satu pertanyaan chat.
 
-    Mengembalikan (system_content, rag_context). Empat jalur (M14):
-      - use_rag=False -> prompt RAG_OFF, retrieval TIDAK dipanggil.
-      - route DIRECT_CHAT -> prompt dasar, tanpa retrieval (sapaan /
-        obrolan ringan; keputusan router, bukan kegagalan retrieval).
-      - use_rag=True + docs ditemukan -> prompt RAG + konteks berlabel.
-      - use_rag=True + docs kosong/gagal -> prompt NO_CONTEXT.
-    retrieve_relevant_context sudah fail-open (gagal embed/index -> []),
-    jadi jalur NO_CONTEXT juga menutup kasus OpenSearch tak terjangkau
-    atau index kosong - tanpa 500.
+    Mengembalikan (system_content, rag_context, deterministic_reply).
+    Bila deterministic_reply tidak None, endpoint WAJIB membalas teks
+    itu langsung TANPA memanggil LLM. Aturan catatan dosen 15 Des 2026
+    (toggle RAG + konteks ketat + penolakan deterministik):
+      - use_rag=False -> prompt RAG_OFF, retrieval TIDAK dipanggil,
+        model menjawab bebas dari pengetahuan umumnya.
+      - use_rag=True + sapaan murni -> prompt sapaan singkat.
+      - use_rag=True selain itu -> retrieval SELALU dijalankan; tidak
+        ada jalur DIRECT_CHAT/router yang membypass konteks.
+      - Chunk hanya masuk konteks bila rerank_score >=
+        RAG_CONTEXT_MIN_RERANK DAN (skor >= RAG_CONTEXT_HIGH_RERANK
+        atau ada jangkar leksikal kata isi pertanyaan di chunk).
+        Konteks dipakai bila ada chunk SOP yang lolos, atau pertanyaan
+        eksplisit soal komentar/sentimen netizen dengan chunk komentar
+        yang lolos. Selain itu -> penolakan deterministik
+        RAG_NO_CONTEXT_REPLY tanpa LLM (perbaikan kebocoran website:
+        prompt NO_CONTEXT ke LLM terbukti bisa bocor).
+    route_info dipertahankan hanya untuk kompatibilitas pemanggil lama
+    dan sengaja diabaikan. retrieve_relevant_context fail-open, jadi
+    kegagalan index menghasilkan penolakan deterministik, bukan 500.
     """
     if not payload.use_rag:
-        return SYSTEM_PROMPT_RAG_OFF, ""
-    if not user_query or route_info.get("route") == "DIRECT_CHAT":
-        return SYSTEM_PROMPT_BASE, ""
+        return SYSTEM_PROMPT_RAG_OFF, "", None
+    if not user_query or _is_greeting(user_query):
+        return SYSTEM_PROMPT_GREETING, "", None
     docs = retrieve_relevant_context(
         user_query,
         search_method=payload.search_method,
@@ -383,14 +537,316 @@ def prepare_chat_grounding(payload: ChatRequest, user_query: str, route_info: di
         normalize_query_flag=payload.normalize_query,
     )
     if not docs:
-        return SYSTEM_PROMPT_NO_CONTEXT, ""
+        logger.info(
+            "RAG konteks ketat: retrieval kosong -> penolakan "
+            "deterministik tanpa LLM (query=%r)", user_query,
+        )
+        return SYSTEM_PROMPT_NO_CONTEXT, "", RAG_NO_CONTEXT_REPLY
+    # Gerbang relevansi: saring rerank bila reranker benar-benar jalan.
+    # Tanpa skor rerank (reranker mati/dimatikan per-request), semua
+    # chunk dianggap kandidat tetapi tetap wajib jangkar leksikal,
+    # supaya pertanyaan di luar konteks tetap ditolak deterministik.
+    has_rerank = any(d.get("rerank_score") is not None for d in docs)
+    if has_rerank:
+        relevant = [
+            d for d in docs
+            if float(d.get("rerank_score") or 0.0) >= RAG_CONTEXT_MIN_RERANK
+        ]
+    else:
+        relevant = list(docs)
+    sop_relevant = [d for d in relevant if d.get("kind") == "sop"]
+    comment_relevant = [d for d in relevant if d.get("kind") == "comment"]
+    comment_intent = bool(_COMMENT_INTENT_RE.search(user_query.lower()))
+    if sop_relevant and _gate_passes(user_query, sop_relevant):
+        docs = sop_relevant + comment_relevant
+    elif comment_intent and comment_relevant and _gate_passes(
+        user_query, comment_relevant
+    ):
+        docs = comment_relevant
+    else:
+        logger.info(
+            "RAG konteks ketat: gerbang gagal -> penolakan deterministik "
+            "tanpa LLM (query=%r, sop_relevan=%d, komentar_relevan=%d, "
+            "intent_komentar=%s, rerank=%s)",
+            user_query, len(sop_relevant), len(comment_relevant),
+            comment_intent, has_rerank,
+        )
+        return SYSTEM_PROMPT_NO_CONTEXT, "", RAG_NO_CONTEXT_REPLY
     rag_context = _format_rag_context(docs)
     system_content = (
         SYSTEM_PROMPT_RAG
         + f"\n\nBerikut adalah konteks referensi / SOP pendukung yang relevan:\n{rag_context}\n\n"
         "Gunakan referensi di atas untuk memberikan jawaban yang akurat dan berbasis fakta."
     )
-    return system_content, rag_context
+    return system_content, rag_context, None
+
+
+def _append_source_footer(reply: str, rag_context: str) -> str:
+    """Tambahkan label [source] deterministik bila model tidak mengutipnya.
+
+    Label diambil dari konteks yang benar-benar dikirim ke model, bukan
+    karangan. Dilewati bila jawaban sudah memuat [source], konteks kosong
+    (RAG OFF/sapaan/no-context), atau jawaban berupa penolakan jujur.
+    """
+    if not reply or not rag_context or "[source" in reply.lower():
+        return reply
+    low = reply.lower()
+    if "tidak ada di dokumen" in low or "tidak memuat jawaban" in low:
+        return reply
+    labels = []
+    for label in re.findall(r"\[source: ([^|\]]+)", rag_context):
+        label = label.strip()
+        if label and label not in labels:
+            labels.append(label)
+    if not labels:
+        return reply
+    footer = ", ".join(f"[source: {label}]" for label in labels)
+    return reply.rstrip() + f"\n\nSumber: {footer}"
+
+# ---------------------------------------------------------------------
+# Provider generasi: Ollama lokal (default) atau Gemini API (tier gratis)
+# Integrasi Gemini memakai httpx yang sudah jadi dependensi, tanpa SDK
+# tambahan: permukaan API-nya kecil (generateContent + stream SSE) dan
+# laptop user berat, jadi hindari dependensi baru. Key dikirim via
+# header x-goog-api-key (bukan query string) supaya tidak masuk log URL,
+# dan pesan error disanitasi sebelum sampai UI/log.
+# ---------------------------------------------------------------------
+
+def _resolve_provider(selected_model: str) -> tuple[str, str]:
+    """(provider, model_id). Model berawalan 'gemini' -> Gemini API;
+    'gemini' polos -> GEMINI_MODEL dari env. Selain itu Ollama lokal."""
+    name = (selected_model or "").strip()
+    if name.lower() == "gemini":
+        return "gemini", GEMINI_MODEL
+    if name.lower().startswith("gemini"):
+        return "gemini", name
+    return "ollama", name or OLLAMA_MODEL
+
+
+def _sanitize_gemini_error(status_code: int, body_text: str) -> str:
+    """Pesan error Gemini Bahasa Indonesia, tanpa membocorkan key."""
+    detail = ""
+    try:
+        detail = str(json.loads(body_text).get("error", {}).get("message", ""))
+    except Exception:
+        detail = ""
+    # Buang pola yang mirip API key dari pesan apa pun sebelum ditampilkan.
+    detail = re.sub(r"AIza[0-9A-Za-z_\-]{10,}", "[disembunyikan]", detail)
+    detail = re.sub(r"AQ\.[0-9A-Za-z_\-]{10,}", "[disembunyikan]", detail)
+    if GEMINI_API_KEY and GEMINI_API_KEY in detail:
+        detail = detail.replace(GEMINI_API_KEY, "[disembunyikan]")
+    detail = detail.strip()[:300]
+    if status_code == 429:
+        base = ("Kuota gratis Gemini habis atau rate limit tercapai (429). "
+                "Tunggu sebentar atau ganti model ke Ollama lokal.")
+    elif status_code in (400, 401, 403):
+        base = (f"Gemini menolak permintaan (HTTP {status_code}); "
+                "API key mungkin tidak valid atau model tidak tersedia "
+                "untuk key ini. Periksa GEMINI_API_KEY/GEMINI_MODEL di "
+                ".env, atau ganti model ke Ollama lokal.")
+    elif status_code == 404:
+        base = (f"Model Gemini tidak ditemukan (HTTP 404). Periksa "
+                f"GEMINI_MODEL (sekarang: {GEMINI_MODEL}), atau ganti "
+                "model ke Ollama lokal.")
+    else:
+        base = (f"Gemini API error (HTTP {status_code}). "
+                "Coba lagi atau ganti model ke Ollama lokal.")
+    return base + (f" Detail: {detail}" if detail else "")
+
+
+def _gemini_payload(messages: List[dict], temperature: float) -> dict:
+    """Konversi messages gaya OpenAI/Ollama ke format Gemini.
+
+    system -> systemInstruction; assistant -> role 'model'; pesan
+    berurutan dengan role sama digabung supaya urutan contents valid.
+    """
+    system_parts = []
+    contents = []
+    for m in messages:
+        role = m.get("role", "user")
+        text = str(m.get("content") or "")
+        if not text:
+            continue
+        if role == "system":
+            system_parts.append(text)
+            continue
+        grole = "model" if role == "assistant" else "user"
+        if contents and contents[-1]["role"] == grole:
+            contents[-1]["parts"][0]["text"] += "\n\n" + text
+        else:
+            contents.append({"role": grole, "parts": [{"text": text}]})
+    if not contents:
+        contents = [{"role": "user", "parts": [{"text": ""}]}]
+    payload = {
+        "contents": contents,
+        "generationConfig": {
+            "temperature": temperature if temperature is not None else 0.2,
+            "maxOutputTokens": CHAT_MAX_TOKENS,
+        },
+    }
+    if system_parts:
+        payload["systemInstruction"] = {
+            "parts": [{"text": "\n\n".join(system_parts)}]
+        }
+    return payload
+
+
+def _gemini_text(data: dict) -> str:
+    parts = []
+    for cand in data.get("candidates", []) or []:
+        for part in (cand.get("content", {}) or {}).get("parts", []) or []:
+            if part.get("text"):
+                parts.append(part["text"])
+    return "".join(parts)
+
+
+def _require_gemini_key():
+    if not GEMINI_API_KEY:
+        raise HTTPException(
+            status_code=503,
+            detail=("Model Gemini dipilih tetapi GEMINI_API_KEY belum "
+                    "diatur di D:\\PDS\\.env. Isi key dari Google AI "
+                    "Studio lalu restart container api, atau ganti model "
+                    "ke Ollama lokal."),
+        )
+
+
+async def _generate_reply(provider: str, model_id: str,
+                          messages: List[dict], temperature: float) -> str:
+    """Satu jawaban utuh dari provider terpilih (non-stream)."""
+    if provider == "gemini":
+        _require_gemini_key()
+        url = f"{GEMINI_BASE_URL}/models/{model_id}:generateContent"
+        try:
+            async with httpx.AsyncClient(timeout=CHAT_TIMEOUT) as client:
+                res = await client.post(
+                    url,
+                    json=_gemini_payload(messages, temperature),
+                    headers={"x-goog-api-key": GEMINI_API_KEY,
+                             "Content-Type": "application/json"},
+                )
+        except httpx.RequestError as e:
+            raise HTTPException(
+                status_code=503,
+                detail=("Tidak dapat terhubung ke Gemini API "
+                        f"({type(e).__name__}). Periksa koneksi internet "
+                        "laptop, atau ganti model ke Ollama lokal."),
+            )
+        if res.status_code != 200:
+            raise HTTPException(
+                status_code=502,
+                detail=_sanitize_gemini_error(res.status_code, res.text),
+            )
+        return _gemini_text(res.json())
+    try:
+        async with httpx.AsyncClient(timeout=CHAT_TIMEOUT) as client:
+            res = await client.post(
+                f"{OLLAMA_BASE_URL}/api/chat",
+                json={
+                    "model": model_id,
+                    "messages": messages,
+                    "stream": False,
+                    "options": {
+                        "temperature": temperature,
+                        "num_predict": CHAT_MAX_TOKENS,
+                    },
+                },
+            )
+    except httpx.RequestError as e:
+        raise HTTPException(
+            status_code=503,
+            detail=f"Tidak dapat terhubung ke Ollama di {OLLAMA_BASE_URL}: {str(e)}",
+        )
+    if res.status_code != 200:
+        raise HTTPException(
+            status_code=res.status_code,
+            detail=f"Ollama API error: {res.text}",
+        )
+    return res.json().get("message", {}).get("content", "")
+
+
+async def _stream_reply_chunks(provider: str, model_id: str,
+                               messages: List[dict], temperature: float):
+    """Generator potongan teks jawaban dari provider terpilih.
+
+    Error dilempar sebagai HTTPException berdetail Bahasa Indonesia;
+    pemanggil stream mengubahnya jadi event SSE {'error': ...}.
+    """
+    if provider == "gemini":
+        _require_gemini_key()
+        url = (f"{GEMINI_BASE_URL}/models/{model_id}"
+               ":streamGenerateContent?alt=sse")
+        try:
+            async with httpx.AsyncClient(timeout=CHAT_TIMEOUT) as client:
+                async with client.stream(
+                    "POST", url,
+                    json=_gemini_payload(messages, temperature),
+                    headers={"x-goog-api-key": GEMINI_API_KEY,
+                             "Content-Type": "application/json"},
+                ) as response:
+                    if response.status_code != 200:
+                        body = (await response.aread()).decode(
+                            "utf-8", "replace")
+                        raise HTTPException(
+                            status_code=502,
+                            detail=_sanitize_gemini_error(
+                                response.status_code, body),
+                        )
+                    async for line in response.aiter_lines():
+                        if line.startswith("data:"):
+                            raw = line[5:].strip()
+                            if not raw:
+                                continue
+                            try:
+                                text = _gemini_text(json.loads(raw))
+                            except Exception:
+                                continue
+                            if text:
+                                yield text
+        except httpx.RequestError as e:
+            raise HTTPException(
+                status_code=503,
+                detail=("Tidak dapat terhubung ke Gemini API "
+                        f"({type(e).__name__}). Periksa koneksi internet "
+                        "laptop, atau ganti model ke Ollama lokal."),
+            )
+        return
+    try:
+        async with httpx.AsyncClient(timeout=CHAT_TIMEOUT) as client:
+            async with client.stream(
+                "POST", f"{OLLAMA_BASE_URL}/api/chat",
+                json={
+                    "model": model_id,
+                    "messages": messages,
+                    "stream": True,
+                    "options": {
+                        "temperature": temperature,
+                        "num_predict": CHAT_MAX_TOKENS,
+                    },
+                },
+            ) as response:
+                if response.status_code != 200:
+                    body = (await response.aread()).decode(
+                        "utf-8", "replace")
+                    raise HTTPException(
+                        status_code=response.status_code,
+                        detail=f"Ollama API error: {body[:300]}",
+                    )
+                async for line in response.aiter_lines():
+                    if not line:
+                        continue
+                    try:
+                        chunk = json.loads(line)
+                    except Exception:
+                        continue
+                    text = chunk.get("message", {}).get("content", "")
+                    if text:
+                        yield text
+    except httpx.RequestError as e:
+        raise HTTPException(
+            status_code=503,
+            detail=f"Tidak dapat terhubung ke Ollama di {OLLAMA_BASE_URL}: {str(e)}",
+        )
 
 
 @app.get("/health", tags=["Status"])
@@ -432,7 +888,11 @@ async def health_check():
         "opensearch_status": opensearch_status,
         "configured_model": OLLAMA_MODEL,
         "available_models": available_models,
-        "chat_models": chat_models or ["llama3.2:3b", "qwen2.5:3b"]
+        "chat_models": chat_models or ["llama3.2:3b", "qwen2.5:3b"],
+        # Gemini: hanya status terkonfigurasi + nama model, TIDAK
+        # pernah nilai key-nya.
+        "gemini_configured": bool(GEMINI_API_KEY),
+        "gemini_model": GEMINI_MODEL,
     }
 
 
@@ -505,20 +965,17 @@ async def chat_endpoint(payload: ChatRequest):
                 user_query = m.content
                 break
 
-    # Fase 2a - Router: tentukan rute sebelum retrieval (WEB_SEARCH
-    # belum didukung, diperlakukan sebagai VECTORSTORE di router.py).
-    # use_rag=False: router tidak dipanggil - rutenya tidak relevan
-    # karena retrieval dilewati sepenuhnya (M14).
-    route_info = {"route": "VECTORSTORE", "topic": "OTHER", "fallback": True}
-    if user_query and payload.use_rag:
-        route_info = route_query(user_query, OLLAMA_BASE_URL)
-        logger.info("Router: route=%s topic=%s fallback=%s",
-                    route_info.get("route"), route_info.get("topic"),
-                    route_info.get("fallback"))
-
-    # M14 grounding: switch use_rag + 3 prompt + fallback + label [source].
-    # prepare_chat_grounding memanggil retrieval hanya bila perlu.
-    system_content, _rag_context = prepare_chat_grounding(payload, user_query, route_info)
+    # Toggle RAG + konteks ketat (catatan dosen 15 Des 2026): tidak ada
+    # router/DIRECT_CHAT lagi. use_rag=True selalu retrieval + grounding
+    # ketat; use_rag=False melewati retrieval sepenuhnya. Gerbang
+    # relevansi gagal -> penolakan deterministik tanpa memanggil LLM.
+    system_content, _rag_context, _deterministic = prepare_chat_grounding(
+        payload, user_query
+    )
+    if _deterministic is not None:
+        return ChatResponse(
+            response=_deterministic, model=selected_model, done=True
+        )
 
     # Tambahkan system prompt
     messages.append({
@@ -537,34 +994,26 @@ async def chat_endpoint(payload: ChatRequest):
     elif payload.message:
         messages.append({"role": "user", "content": payload.message})
 
-    try:
-        async with httpx.AsyncClient(timeout=CHAT_TIMEOUT) as client:
-            req_data = {
-                "model": selected_model,
-                "messages": messages,
-                "stream": False,
-                "options": {
-                    "temperature": payload.temperature,
-                    "num_predict": CHAT_MAX_TOKENS,
-                }
-            }
-            res = await client.post(f"{OLLAMA_BASE_URL}/api/chat", json=req_data)
-            
-            if res.status_code != 200:
-                raise HTTPException(
-                    status_code=res.status_code,
-                    detail=f"Ollama API error: {res.text}"
-                )
-            
-            data = res.json()
-            reply = data.get("message", {}).get("content", "")
-            return ChatResponse(response=reply, model=selected_model, done=True)
-
-    except httpx.RequestError as e:
-        raise HTTPException(
-            status_code=503,
-            detail=f"Tidak dapat terhubung ke Ollama di {OLLAMA_BASE_URL}: {str(e)}"
+    # Provider generasi: Ollama lokal (default) atau Gemini API bila
+    # model terpilih berawalan "gemini". Penolakan deterministik di atas
+    # sudah kembali sebelum titik ini, jadi pertanyaan di luar konteks
+    # tidak pernah sampai ke provider mana pun, termasuk Gemini.
+    _provider, _model_id = _resolve_provider(selected_model)
+    reply = await _generate_reply(
+        _provider, _model_id, messages, payload.temperature
+    )
+    # Guard tolak-lalu-bocor: jawaban jalur konteks yang diawali
+    # penolakan diganti penolakan deterministik seutuhnya.
+    if _rag_context and _is_refusal_start(reply):
+        logger.info(
+            "RAG konteks ketat: jawaban model diawali penolakan "
+            "-> diganti penolakan deterministik (query=%r)",
+            user_query,
         )
+        reply = RAG_NO_CONTEXT_REPLY
+    else:
+        reply = _append_source_footer(reply, _rag_context)
+    return ChatResponse(response=reply, model=selected_model, done=True)
 
 
 @app.post("/api/agent/chat", response_model=AgentChatResponse, tags=["Agent"])
@@ -675,20 +1124,22 @@ async def chat_stream_endpoint(payload: ChatRequest):
                 user_query = m.content
                 break
 
-    # Fase 2a - Router: tentukan rute sebelum retrieval (WEB_SEARCH
-    # belum didukung, diperlakukan sebagai VECTORSTORE di router.py).
-    # use_rag=False: router tidak dipanggil - rutenya tidak relevan
-    # karena retrieval dilewati sepenuhnya (M14).
-    route_info = {"route": "VECTORSTORE", "topic": "OTHER", "fallback": True}
-    if user_query and payload.use_rag:
-        route_info = route_query(user_query, OLLAMA_BASE_URL)
-        logger.info("Router: route=%s topic=%s fallback=%s",
-                    route_info.get("route"), route_info.get("topic"),
-                    route_info.get("fallback"))
+    # Toggle RAG + konteks ketat (catatan dosen 15 Des 2026): tidak ada
+    # router/DIRECT_CHAT lagi. use_rag=True selalu retrieval + grounding
+    # ketat; use_rag=False melewati retrieval sepenuhnya. Gerbang
+    # relevansi gagal -> penolakan deterministik sebagai jawaban utuh,
+    # tanpa memanggil LLM.
+    system_content, _rag_context, _deterministic = prepare_chat_grounding(
+        payload, user_query
+    )
+    if _deterministic is not None:
+        async def deterministic_generator():
+            yield f"data: {json.dumps({'content': _deterministic})}\n\n"
+            yield f"data: {json.dumps({'done': True})}\n\n"
 
-    # M14 grounding: switch use_rag + 3 prompt + fallback + label [source].
-    # prepare_chat_grounding memanggil retrieval hanya bila perlu.
-    system_content, _rag_context = prepare_chat_grounding(payload, user_query, route_info)
+        return StreamingResponse(
+            deterministic_generator(), media_type="text/event-stream"
+        )
 
     messages.append({
         "role": "system",
@@ -704,30 +1155,56 @@ async def chat_stream_endpoint(payload: ChatRequest):
         messages.append({"role": "user", "content": payload.message})
 
     async def event_generator():
+        accumulated = ""
+        # Guard tolak-lalu-bocor jalur konteks: tahan potongan awal
+        # jawaban sampai cukup untuk memutuskan apakah model membuka
+        # dengan penolakan. Bila ya, buang seluruh keluaran model dan
+        # kirim penolakan deterministik saja. Jawaban normal diteruskan
+        # sesudah buffer awal lolos pemeriksaan.
+        guard_buffer = ""
+        guard_decided = not _rag_context
+        # Provider generasi: Ollama lokal (default) atau Gemini API.
+        # Penolakan deterministik sudah kembali sebelum generator ini,
+        # jadi pertanyaan di luar konteks tidak sampai ke Gemini.
+        _provider, _model_id = _resolve_provider(selected_model)
         try:
-            async with httpx.AsyncClient(timeout=CHAT_TIMEOUT) as client:
-                req_data = {
-                    "model": selected_model,
-                    "messages": messages,
-                    "stream": True,
-                    "options": {
-                        "temperature": payload.temperature,
-                        "num_predict": CHAT_MAX_TOKENS,
-                    }
-                }
-                async with client.stream("POST", f"{OLLAMA_BASE_URL}/api/chat", json=req_data) as response:
-                    async for line in response.aiter_lines():
-                        if line:
-                            try:
-                                chunk = json.loads(line)
-                                text_chunk = chunk.get("message", {}).get("content", "")
-                                if text_chunk:
-                                    yield f"data: {json.dumps({'content': text_chunk})}\n\n"
-                                if chunk.get("done", False):
-                                    yield f"data: {json.dumps({'done': True})}\n\n"
-                                    break
-                            except Exception:
-                                pass
+            async for text_chunk in _stream_reply_chunks(
+                _provider, _model_id, messages, payload.temperature
+            ):
+                accumulated += text_chunk
+                if guard_decided:
+                    yield f"data: {json.dumps({'content': text_chunk})}\n\n"
+                else:
+                    guard_buffer += text_chunk
+                    head = guard_buffer.strip()
+                    if _is_refusal_start(head):
+                        logger.info(
+                            "RAG konteks ketat: stream diawali penolakan "
+                            "-> penolakan deterministik (query=%r)",
+                            user_query,
+                        )
+                        yield f"data: {json.dumps({'content': RAG_NO_CONTEXT_REPLY})}\n\n"
+                        yield f"data: {json.dumps({'done': True})}\n\n"
+                        return
+                    if len(head) >= 220 or (
+                        len(head) >= 40 and head[-1] in ".!?\n"
+                    ):
+                        guard_decided = True
+                        yield f"data: {json.dumps({'content': guard_buffer})}\n\n"
+                        guard_buffer = ""
+            if not guard_decided and guard_buffer:
+                if _is_refusal_start(guard_buffer):
+                    yield f"data: {json.dumps({'content': RAG_NO_CONTEXT_REPLY})}\n\n"
+                    yield f"data: {json.dumps({'done': True})}\n\n"
+                    return
+                yield f"data: {json.dumps({'content': guard_buffer})}\n\n"
+                guard_buffer = ""
+            footer_reply = _append_source_footer(accumulated, _rag_context)
+            if footer_reply != accumulated:
+                yield f"data: {json.dumps({'content': footer_reply[len(accumulated):]})}\n\n"
+            yield f"data: {json.dumps({'done': True})}\n\n"
+        except HTTPException as e:
+            yield f"data: {json.dumps({'error': str(e.detail)})}\n\n"
         except Exception as e:
             yield f"data: {json.dumps({'error': str(e)})}\n\n"
 
@@ -876,6 +1353,153 @@ async def upload_file(file: UploadFile = File(...)):
         doc_id_prefix=doc_id_prefix,
         failed_rows=report.get("failed_rows", []),
     )
+
+
+# ---------------------------------------------------------------------------
+# API Dokumen Knowledge Base (redesain UI 16 Des 2026)
+# ---------------------------------------------------------------------------
+# Daftar + hapus dokumen SOP di index knowledge-base, dipakai panel
+# Knowledge Base di halaman utama. SOP inti (3 SOP asli proyek) ditandai
+# dan dilindungi dari penghapusan, di UI maupun API. Nama file inti bisa
+# diubah lewat env CORE_SOP_FILES (pisah koma) tanpa edit kode.
+CORE_SOP_FILES = {
+    name.strip()
+    for name in os.environ.get(
+        "CORE_SOP_FILES",
+        "sop-investigasi-insiden.md,sop-penanganan-insiden-qris.md,sop-penanganan-keluhan-aplikasi.md",
+    ).split(",")
+    if name.strip()
+}
+
+
+def _kb_documents_snapshot() -> dict:
+    """Agregasi chunk knowledge-base per file sumber + info filesystem.
+
+    Index kecil (puluhan chunk), jadi agregasi dilakukan di sisi aplikasi
+    dari hasil search, tidak bergantung mapping keyword untuk agregasi.
+    """
+    vs = VectorStore(base_url=OPENSEARCH_BASE_URL, index_name=OPENSEARCH_INDEX)
+    chunks_by_source: dict = {}
+    total_chunks = 0
+    if vs.client is not None:
+        res = vs.client.search(
+            index=OPENSEARCH_INDEX,
+            body={"size": 1000, "query": {"match_all": {}},
+                  "_source": ["metadata.source", "metadata.sop"]},
+        )
+        for hit in res.get("hits", {}).get("hits", []):
+            total_chunks += 1
+            metadata = (hit.get("_source") or {}).get("metadata") or {}
+            source = metadata.get("source") or "(tanpa sumber)"
+            entry = chunks_by_source.setdefault(
+                source, {"name": source, "chunk_count": 0, "sop_title": metadata.get("sop")}
+            )
+            entry["chunk_count"] += 1
+    else:
+        total_chunks = vs.count(index_name=OPENSEARCH_INDEX)
+
+    documents = []
+    for source, entry in chunks_by_source.items():
+        file_path = os.path.join(KNOWLEDGE_BASE_PATH, os.path.basename(source))
+        size_bytes = None
+        added_at = None
+        file_present = os.path.isfile(file_path)
+        if file_present:
+            stat = os.stat(file_path)
+            size_bytes = stat.st_size
+            added_at = datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc).isoformat()
+        documents.append({
+            "name": source,
+            "sop_title": entry.get("sop_title"),
+            "chunk_count": entry["chunk_count"],
+            "is_core": source in CORE_SOP_FILES,
+            "status": "indexed",
+            "size_bytes": size_bytes,
+            "added_at": added_at,
+            "file_present": file_present,
+        })
+    # SOP inti dulu, lalu alfabetis.
+    documents.sort(key=lambda d: (not d["is_core"], d["name"].lower()))
+
+    vs_social = VectorStore(base_url=OPENSEARCH_BASE_URL, index_name=OPENSEARCH_SOCIAL_INDEX)
+    try:
+        comment_documents = vs_social.count(index_name=OPENSEARCH_SOCIAL_INDEX)
+    except Exception:
+        comment_documents = 0
+    return {
+        "documents": documents,
+        "knowledge_base_chunks": total_chunks,
+        "comment_documents": comment_documents,
+        "core_sop_files": sorted(CORE_SOP_FILES),
+    }
+
+
+@app.get("/api/documents", tags=["Documents"])
+async def list_documents():
+    """Daftar dokumen SOP terindeks di knowledge base, per file sumber."""
+    try:
+        return _kb_documents_snapshot()
+    except Exception as e:
+        raise HTTPException(status_code=503, detail=f"Gagal membaca daftar dokumen: {e}")
+
+
+@app.delete("/api/documents/{name}", tags=["Documents"])
+async def delete_document(name: str):
+    """Hapus satu dokumen dari knowledge base: chunk di index + file-nya.
+
+    SOP inti ditolak (403). Hanya file di dalam folder knowledge-base
+    yang boleh dihapus (basename saja, anti path traversal).
+    """
+    safe_name = os.path.basename(name or "")
+    if not safe_name or safe_name != name:
+        raise HTTPException(status_code=400, detail="Nama dokumen tidak valid.")
+    if safe_name in CORE_SOP_FILES:
+        raise HTTPException(
+            status_code=403,
+            detail=f"'{safe_name}' adalah SOP inti S.O.N.A.R dan tidak bisa dihapus.",
+        )
+
+    vs = VectorStore(base_url=OPENSEARCH_BASE_URL, index_name=OPENSEARCH_INDEX)
+    if vs.client is None:
+        raise HTTPException(status_code=503, detail="OpenSearch tidak terhubung.")
+
+    # Cari id chunk milik dokumen ini, lalu hapus per id. Index kecil,
+    # cara ini persis dan tidak bergantung mapping keyword.
+    res = vs.client.search(
+        index=OPENSEARCH_INDEX,
+        body={"size": 1000, "query": {"match_all": {}},
+              "_source": ["metadata.source"]},
+    )
+    doc_ids = [
+        hit["_id"]
+        for hit in res.get("hits", {}).get("hits", [])
+        if ((hit.get("_source") or {}).get("metadata") or {}).get("source") == safe_name
+    ]
+    file_path = os.path.join(KNOWLEDGE_BASE_PATH, safe_name)
+    kb_root = os.path.abspath(KNOWLEDGE_BASE_PATH)
+    file_present = os.path.isfile(file_path) and os.path.abspath(file_path).startswith(kb_root + os.sep)
+    if not doc_ids and not file_present:
+        raise HTTPException(status_code=404, detail=f"Dokumen '{safe_name}' tidak ditemukan di knowledge base.")
+
+    for doc_id in doc_ids:
+        vs.client.delete(index=OPENSEARCH_INDEX, id=doc_id, refresh=True)
+
+    file_removed = False
+    if file_present:
+        os.remove(file_path)
+        file_removed = True
+
+    logger.info(
+        "Dokumen knowledge base dihapus: %s (%d chunk, file_removed=%s)",
+        safe_name, len(doc_ids), file_removed,
+    )
+    return {
+        "status": "deleted",
+        "name": safe_name,
+        "chunks_deleted": len(doc_ids),
+        "file_removed": file_removed,
+        "knowledge_base_chunks": vs.count(index_name=OPENSEARCH_INDEX),
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -1495,1210 +2119,675 @@ async def add_komentar(
 
 @app.get("/", response_class=HTMLResponse, tags=["Web UI"])
 async def serve_chatbot_ui():
-    """Tampilan web interaktif Chatbot S.O.N.A.R ΓÇö Desain Modern AI Canvas (Gemini & ChatGPT style)."""
-    html_content = """<!DOCTYPE html>
+    """Halaman utama S.O.N.A.R: tiga kolom (navigasi, knowledge
+    base, chat) tema gelap, redesain 16 Des 2026: komponen shadcn/ui slate dark
+    dari rag-web-ui (Apache-2.0) + layout tiga kolom Dribbble
+    shot 26860058, adaptasi gelap."""
+    html_content = (
+        _CHAT_UI_HTML
+        .replace("__OLLAMA_MODEL__", OLLAMA_MODEL)
+        .replace("__GEMINI_MODEL__", GEMINI_MODEL)
+    )
+    return HTMLResponse(content=html_content)
+
+
+# HTML halaman utama (inline, tanpa build step). Token
+# __OLLAMA_MODEL__/__GEMINI_MODEL__ diganti saat request.
+_CHAT_UI_HTML = r"""<!DOCTYPE html>
 <html lang="id">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>S.O.N.A.R ΓÇö Social Media AI Analyst</title>
-    <!-- Google Fonts -->
+    <title>S.O.N.A.R — Social Media AI Analyst</title>
+    <!-- Komponen UI diadaptasi dari rag-web-ui (Apache-2.0,
+         github.com/rag-web-ui/rag-web-ui): token shadcn/ui slate
+         dark + button/badge/card/table/switch/input/breadcrumb,
+         dashboard-layout, document-list, document-upload-steps,
+         chat/answer. Layout tiga kolom dari Dribbble shot
+         26860058 (adaptasi gelap). Tanpa build step. -->
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-    
-    <!-- Marked.js Markdown Parser -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
     <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
-
-    <!-- Highlight.js Syntax Highlighting -->
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github-dark-dimmed.min.css">
     <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
-
-    <!-- Lucide Icons -->
     <script src="https://unpkg.com/lucide@latest"></script>
-
     <style>
+        /* ============================================================
+           Design tokens: shadcn/ui slate dark (CSS variables), sama
+           seperti frontend rag-web-ui (Apache-2.0,
+           github.com/rag-web-ui/rag-web-ui): components.json
+           baseColor slate, cssVariables true, .dark di globals.css.
+           Komponen di bawah memporting struktur/kelas komponen
+           aslinya ke CSS biasa: ui/button, ui/badge, ui/card,
+           ui/table, ui/switch, ui/input, ui/breadcrumb,
+           layout/dashboard-layout, knowledge-base/document-list,
+           knowledge-base/document-upload-steps, chat/answer.
+           Layout tiga kolom mengikuti referensi Dribbble shot
+           26860058 (adaptasi gelap).
+           ============================================================ */
         :root {
-            --bg-canvas: #131314;
-            --bg-sidebar: #1e1f20;
-            --bg-surface: #1e1f20;
-            --bg-card: #282a2c;
-            --bg-card-hover: #333538;
-            --border-subtle: rgba(255, 255, 255, 0.08);
-            --border-light: rgba(255, 255, 255, 0.14);
-            --accent-blue: #4285f4;
-            --accent-purple: #9b72cb;
-            --accent-gradient: linear-gradient(135deg, #4285f4 0%, #9b72cb 100%);
-            --text-primary: #e3e3e3;
-            --text-secondary: #9aa0a6;
-            --text-muted: #70757a;
-            --user-bubble: #282a2c;
-            --code-bg: #18191a;
-            --sidebar-width: 280px;
-        }
-
-        * {
-            box-sizing: border-box;
-            margin: 0;
-            padding: 0;
-            font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-            -webkit-font-smoothing: antialiased;
-        }
-
-        body {
-            background-color: var(--bg-canvas);
-            color: var(--text-primary);
-            display: flex;
-            height: 100vh;
-            width: 100vw;
-            overflow: hidden;
-        }
-
-        /* ================= SIDEBAR ================= */
-        .sidebar {
-            width: var(--sidebar-width);
-            min-width: var(--sidebar-width);
-            background-color: var(--bg-sidebar);
-            border-right: 1px solid var(--border-subtle);
-            display: flex;
-            flex-direction: column;
-            transition: all 0.28s cubic-bezier(0.4, 0, 0.2, 1);
-            position: relative;
-            z-index: 50;
-        }
-
-        .sidebar.collapsed {
-            width: 0;
-            min-width: 0;
-            padding: 0;
-            border-right: 1px solid transparent;
-            overflow: hidden;
-        }
-
-        .sidebar-header {
-            padding: 16px;
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-        }
-
-        .sidebar-brand {
-            display: flex;
-            align-items: center;
-            gap: 10px;
-            text-decoration: none;
-            color: inherit;
-        }
-
-        .brand-logo-icon {
-            width: 34px;
-            height: 34px;
-            border-radius: 9px;
-            background: var(--accent-gradient);
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            color: white;
-            box-shadow: 0 4px 14px rgba(66, 133, 244, 0.35);
-        }
-
-        .brand-title {
-            font-weight: 700;
-            font-size: 15px;
-            letter-spacing: -0.2px;
-            color: #fff;
-        }
-
-        .brand-tag {
-            font-size: 10px;
-            color: var(--text-secondary);
-            font-weight: 500;
-        }
-
-        .sidebar-collapse-btn {
-            background: transparent;
-            border: none;
-            color: var(--text-secondary);
-            cursor: pointer;
-            padding: 8px;
-            border-radius: 8px;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            transition: background 0.15s, color 0.15s;
-        }
-
-        .sidebar-collapse-btn:hover {
-            background: rgba(255, 255, 255, 0.08);
-            color: var(--text-primary);
-        }
-
-        /* New Chat Button */
-        .new-chat-wrapper {
-            padding: 0 14px 14px 14px;
-        }
-
-        .btn-new-chat {
-            width: 100%;
-            background: rgba(255, 255, 255, 0.06);
-            border: 1px solid var(--border-subtle);
-            color: var(--text-primary);
-            padding: 11px 16px;
-            border-radius: 24px;
-            font-size: 13.5px;
-            font-weight: 600;
-            cursor: pointer;
-            display: flex;
-            align-items: center;
-            gap: 10px;
-            transition: all 0.2s ease;
-        }
-
-        .btn-new-chat:hover {
-            background: rgba(255, 255, 255, 0.12);
-            border-color: rgba(255, 255, 255, 0.22);
-            transform: translateY(-1px);
-        }
-
-        /* History List */
-        .history-section {
-            flex: 1;
-            overflow-y: auto;
-            padding: 0 10px;
-            display: flex;
-            flex-direction: column;
-            gap: 4px;
-        }
-
-        .history-label {
-            font-size: 11px;
-            font-weight: 600;
-            text-transform: uppercase;
-            letter-spacing: 0.6px;
-            color: var(--text-muted);
-            padding: 8px 10px 4px 10px;
-        }
-
-        .history-item {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            padding: 9px 12px;
-            border-radius: 10px;
-            color: var(--text-secondary);
-            font-size: 13px;
-            cursor: pointer;
-            transition: all 0.15s ease;
-            position: relative;
-            group: item;
-        }
-
-        .history-item:hover, .history-item.active {
-            background: rgba(255, 255, 255, 0.06);
-            color: var(--text-primary);
-        }
-
-        .history-item.active {
-            font-weight: 600;
-            color: #fff;
-            border-left: 3px solid var(--accent-blue);
-        }
-
-        .history-title {
-            display: flex;
-            align-items: center;
-            gap: 8px;
-            white-space: nowrap;
-            overflow: hidden;
-            text-overflow: ellipsis;
-            max-width: 190px;
-        }
-
-        .history-actions {
-            display: none;
-            align-items: center;
-            gap: 4px;
-        }
-
-        .history-item:hover .history-actions {
-            display: flex;
-        }
-
-        .history-btn {
-            background: transparent;
-            border: none;
-            color: var(--text-muted);
-            cursor: pointer;
-            padding: 3px;
-            border-radius: 4px;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-        }
-
-        .history-btn:hover {
-            color: #f87171;
-            background: rgba(255, 255, 255, 0.1);
-        }
-
-        /* Sidebar Footer */
-        .sidebar-footer {
-            padding: 14px 16px;
-            border-top: 1px solid var(--border-subtle);
-            display: flex;
-            flex-direction: column;
-            gap: 10px;
-        }
-
-        .status-pill {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            background: rgba(255, 255, 255, 0.03);
-            border: 1px solid var(--border-subtle);
-            border-radius: 8px;
-            padding: 8px 10px;
-            font-size: 12px;
-        }
-
-        .status-indicator {
-            display: inline-flex;
-            align-items: center;
-            gap: 6px;
-            font-weight: 500;
-        }
-
-        .status-dot {
-            width: 7px;
-            height: 7px;
-            border-radius: 50%;
-            background: #94a3b8;
-        }
-
-        .status-dot.online {
-            background: #34d399;
-            box-shadow: 0 0 8px rgba(52, 211, 153, 0.6);
-        }
-
-        .status-dot.offline {
-            background: #ef4444;
-        }
-
-        .footer-link-btn {
-            display: flex;
-            align-items: center;
-            gap: 8px;
-            color: var(--text-secondary);
-            text-decoration: none;
-            font-size: 12.5px;
-            padding: 6px 8px;
-            border-radius: 6px;
-            transition: all 0.15s;
-        }
-
-        .footer-link-btn:hover {
-            background: rgba(255, 255, 255, 0.05);
-            color: var(--text-primary);
-        }
-
-        /* ================= MAIN CHAT CANVAS ================= */
-        .main-canvas {
-            flex: 1;
-            display: flex;
-            flex-direction: column;
-            height: 100vh;
-            background-color: var(--bg-canvas);
-            position: relative;
-            overflow: hidden;
-        }
-
-        /* Top Header */
-        .canvas-header {
-            height: 56px;
-            padding: 0 20px;
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            border-bottom: 1px solid rgba(255, 255, 255, 0.04);
-            flex-shrink: 0;
-            z-index: 20;
-        }
-
-        .header-left {
-            display: flex;
-            align-items: center;
-            gap: 12px;
-        }
-
-        .header-btn {
-            background: transparent;
-            border: none;
-            color: var(--text-secondary);
-            cursor: pointer;
-            padding: 8px;
-            border-radius: 8px;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            transition: all 0.15s;
-        }
-
-        .header-btn:hover {
-            background: rgba(255, 255, 255, 0.08);
-            color: var(--text-primary);
-        }
-
-        .model-select-wrapper {
-            position: relative;
-            display: inline-flex;
-            align-items: center;
-            background: rgba(255, 255, 255, 0.05);
-            border: 1px solid var(--border-light);
-            border-radius: 20px;
-            padding: 3px 12px 3px 12px;
-            gap: 8px;
-            transition: all 0.2s ease;
-        }
-
-        .model-select-wrapper:hover, .model-select-wrapper:focus-within {
-            background: rgba(255, 255, 255, 0.09);
-            border-color: rgba(66, 133, 244, 0.5);
-            box-shadow: 0 0 14px rgba(66, 133, 244, 0.2);
-        }
-
-        .model-select-icon {
-            width: 15px;
-            height: 15px;
-            color: var(--accent-blue);
-            flex-shrink: 0;
-        }
-
-        .model-select-dropdown {
-            background: transparent;
-            border: none;
-            color: var(--text-primary);
-            font-size: 13px;
-            font-weight: 600;
-            cursor: pointer;
-            outline: none;
-            padding-right: 20px;
-            appearance: none;
-            -webkit-appearance: none;
-            -moz-appearance: none;
-        }
-
-        .model-select-dropdown option {
-            background: #1e1f20;
-            color: #fff;
-            padding: 8px 12px;
-        }
-
-        .model-select-arrow {
-            position: absolute;
-            right: 10px;
-            pointer-events: none;
-            width: 14px;
-            height: 14px;
-            color: var(--text-secondary);
-        }
-
-        /* Scrollable Chat Area */
-        .chat-scroll-area {
-            flex: 1;
-            overflow-y: auto;
-            display: flex;
-            flex-direction: column;
-            scroll-behavior: smooth;
-        }
-
-        .chat-content-container {
-            max-width: 800px;
-            width: 100%;
-            margin: 0 auto;
-            padding: 24px 20px 140px 20px;
-            display: flex;
-            flex-direction: column;
-            gap: 24px;
-        }
-
-        /* ================= ZERO STATE ================= */
-        .zero-state {
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-            justify-content: center;
-            min-height: 55vh;
-            text-align: center;
-            padding: 20px;
-            animation: fadeIn 0.4s ease;
-        }
-
-        .zero-icon-glow {
-            width: 64px;
-            height: 64px;
-            border-radius: 20px;
-            background: var(--accent-gradient);
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            color: #fff;
-            margin-bottom: 20px;
-            box-shadow: 0 12px 30px rgba(66, 133, 244, 0.35);
-        }
-
-        .zero-title {
-            font-size: 28px;
-            font-weight: 700;
-            color: #f1f3f4;
-            letter-spacing: -0.5px;
-            margin-bottom: 8px;
-            background: linear-gradient(135deg, #ffffff 60%, #9aa0a6 100%);
-            -webkit-background-clip: text;
-            -webkit-text-fill-color: transparent;
-        }
-
-        .zero-subtitle {
-            font-size: 14px;
-            color: var(--text-secondary);
-            max-width: 500px;
-            line-height: 1.5;
-            margin-bottom: 36px;
-        }
-
-        /* Prompt Suggestions Grid */
-        .suggestions-grid {
-            display: grid;
-            grid-template-columns: repeat(2, 1fr);
-            gap: 12px;
-            width: 100%;
-            max-width: 680px;
-        }
-
-        .prompt-card {
-            background: var(--bg-card);
-            border: 1px solid var(--border-subtle);
-            border-radius: 14px;
-            padding: 16px;
-            cursor: pointer;
-            text-align: left;
-            transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
-            position: relative;
-            overflow: hidden;
-        }
-
-        .prompt-card:hover {
-            background: var(--bg-card-hover);
-            border-color: rgba(66, 133, 244, 0.4);
-            transform: translateY(-2px);
-            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3);
-        }
-
-        .prompt-card-icon {
-            font-size: 20px;
-            margin-bottom: 8px;
-        }
-
-        .prompt-card-title {
-            font-size: 13.5px;
-            font-weight: 600;
-            color: #fff;
-            margin-bottom: 4px;
-        }
-
-        .prompt-card-desc {
-            font-size: 12px;
-            color: var(--text-secondary);
-            line-height: 1.4;
-        }
-
-        /* ================= CHAT MESSAGES ================= */
-        .message-group {
-            display: flex;
-            flex-direction: column;
-            gap: 18px;
-            animation: fadeIn 0.25s ease;
-        }
-
-        @keyframes fadeIn {
-            from { opacity: 0; transform: translateY(6px); }
-            to { opacity: 1; transform: translateY(0); }
-        }
-
-        .turn-row {
-            display: flex;
-            gap: 14px;
-            width: 100%;
-        }
-
-        .turn-row.user {
-            justify-content: flex-end;
-        }
-
-        .avatar-box {
-            width: 32px;
-            height: 32px;
-            border-radius: 50%;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            flex-shrink: 0;
-            font-size: 14px;
-        }
-
-        .turn-row.assistant .avatar-box {
-            background: var(--accent-gradient);
-            color: #fff;
-            box-shadow: 0 2px 10px rgba(66, 133, 244, 0.3);
-        }
-
-        .turn-row.user .avatar-box {
-            background: #3c4043;
-            color: #fff;
-        }
-
-        .message-body {
-            flex: 1;
-            max-width: 90%;
-            display: flex;
-            flex-direction: column;
-            gap: 8px;
-        }
-
-        .turn-row.user .message-body {
-            align-items: flex-end;
-            max-width: 80%;
-        }
-
-        .user-text-bubble {
-            background: var(--user-bubble);
-            color: #ffffff;
-            padding: 12px 18px;
-            border-radius: 18px;
-            font-size: 14.5px;
-            line-height: 1.5;
-            white-space: pre-wrap;
-            border: 1px solid rgba(255, 255, 255, 0.06);
-        }
-
-        .assistant-content {
-            font-size: 14.5px;
-            line-height: 1.65;
-            color: var(--text-primary);
-            overflow-wrap: break-word;
-        }
-
-        /* Markdown Styling */
-        .assistant-content h1, .assistant-content h2, .assistant-content h3 {
-            color: #fff;
-            margin: 14px 0 8px 0;
-            font-weight: 600;
-        }
-        .assistant-content h1 { font-size: 18px; }
-        .assistant-content h2 { font-size: 16px; }
-        .assistant-content h3 { font-size: 14.5px; }
+            --background: hsl(222.2 84% 4.9%);
+            --foreground: hsl(210 40% 98%);
+            --card: hsl(222.2 84% 4.9%);
+            --card-foreground: hsl(210 40% 98%);
+            --popover: hsl(222.2 84% 4.9%);
+            --primary: hsl(210 40% 98%);
+            --primary-foreground: hsl(222.2 47.4% 11.2%);
+            --secondary: hsl(217.2 32.6% 17.5%);
+            --secondary-foreground: hsl(210 40% 98%);
+            --muted: hsl(217.2 32.6% 17.5%);
+            --muted-foreground: hsl(215 20.2% 65.1%);
+            --accent: hsl(217.2 32.6% 17.5%);
+            --accent-foreground: hsl(210 40% 98%);
+            --destructive: hsl(0 62.8% 50.6%);
+            --border: hsl(217.2 32.6% 17.5%);
+            --input: hsl(217.2 32.6% 17.5%);
+            --ring: hsl(212.7 26.8% 83.9%);
+            --radius: 0.5rem;
+            /* aksen status dari referensi Dribbble (pill Indexed mint,
+               Processing amber) */
+            --mint: #34d399;
+            --mint-bg: rgba(52,211,153,0.12);
+            --amber: #fbbf24;
+            --amber-bg: rgba(251,191,36,0.12);
+            --blue: #60a5fa;
+            /* alias lama supaya JS inline-style tetap jalan */
+            --text: var(--foreground);
+            --text-2: var(--muted-foreground);
+            --text-3: hsl(215 16% 52%);
+            --danger: #f87171;
+        }
+        * { box-sizing: border-box; margin: 0; padding: 0; border-color: var(--border); font-family: 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; -webkit-font-smoothing: antialiased; }
+        body { background: var(--background); color: var(--foreground); display: flex; height: 100vh; width: 100vw; overflow: hidden; font-size: 14px; }
+        ::-webkit-scrollbar { width: 6px; height: 6px; }
+        ::-webkit-scrollbar-track { background: transparent; }
+        ::-webkit-scrollbar-thumb { background: hsl(217.2 32.6% 24%); border-radius: 4px; }
+        .section-label { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted-foreground); }
+        [hidden] { display: none !important; }
+
+        /* ===== ui/button (rag-web-ui) ===== */
+        .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; white-space: nowrap; border-radius: calc(var(--radius) - 2px); font-size: 14px; font-weight: 500; height: 36px; padding: 0 12px; border: 1px solid transparent; cursor: pointer; transition: background .15s, color .15s; background: var(--primary); color: var(--primary-foreground); }
+        .btn:hover { background: hsl(210 40% 90%); }
+        .btn-outline { background: var(--background); border-color: var(--input); color: var(--foreground); }
+        .btn-outline:hover { background: var(--accent); color: var(--accent-foreground); }
+        .btn-ghost { background: transparent; color: var(--muted-foreground); }
+        .btn-ghost:hover { background: var(--accent); color: var(--accent-foreground); }
+        .btn-icon { background: transparent; border: none; color: var(--muted-foreground); cursor: pointer; height: 36px; width: 36px; border-radius: calc(var(--radius) - 2px); display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
+        .btn-icon:hover { background: var(--accent); color: var(--accent-foreground); }
+
+        /* ===== ui/badge (rag-web-ui) ===== */
+        .badge { display: inline-flex; align-items: center; gap: 5px; border-radius: 999px; border: 1px solid transparent; padding: 2px 10px; font-size: 12px; font-weight: 600; white-space: nowrap; line-height: 1.5; }
+        .badge-indexed { background: var(--mint-bg); color: var(--mint); border-color: rgba(52,211,153,0.35); }
+        .badge-processing { background: var(--amber-bg); color: var(--amber); border-color: rgba(251,191,36,0.35); }
+        .badge-secondary { background: var(--secondary); color: var(--secondary-foreground); }
+        .badge-core { background: var(--mint); color: hsl(222.2 47.4% 11.2%); font-size: 10px; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; padding: 1px 7px; flex-shrink: 0; }
+
+        /* ===== ui/card (rag-web-ui) ===== */
+        .card { border-radius: var(--radius); border: 1px solid var(--border); background: var(--card); color: var(--card-foreground); box-shadow: 0 1px 2px rgba(0,0,0,0.4); }
+
+        /* ===== ui/breadcrumb (rag-web-ui) ===== */
+        .breadcrumb { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted-foreground); }
+        .breadcrumb .crumb-current { color: var(--foreground); font-weight: 500; }
+        .breadcrumb .crumb-sep { color: hsl(215 16% 42%); }
+
+        /* ===== layout/dashboard-layout: sidebar w-64 bg-card border-r,
+               header h-16 border-b, nav px-4 py-6 space-y-2, item
+               rounded-lg px-4 py-3 text-sm font-medium, aktif gradien
+               primary/10 + titik penanda ===== */
+        .sidebar { width: 256px; min-width: 256px; background: var(--card); border-right: 1px solid var(--border); display: flex; flex-direction: column; }
+        .brand { display: flex; align-items: center; gap: 10px; height: 64px; padding: 0 16px 0 24px; border-bottom: 1px solid var(--border); text-decoration: none; color: inherit; flex-shrink: 0; }
+        .brand-mark { width: 36px; height: 36px; border-radius: var(--radius); background: var(--primary); display: flex; align-items: center; justify-content: center; color: var(--primary-foreground); flex-shrink: 0; }
+        .brand-title { font-weight: 600; font-size: 16px; color: var(--foreground); letter-spacing: -0.01em; line-height: 1.2; }
+        .brand-tag { font-size: 12px; color: var(--muted-foreground); }
+        .nav { padding: 20px 16px 8px; display: flex; flex-direction: column; gap: 8px; }
+        .nav .section-label { padding: 0 16px 2px; }
+        .nav-item { display: flex; align-items: center; gap: 12px; padding: 10px 16px; border-radius: var(--radius); color: var(--muted-foreground); text-decoration: none; font-size: 14px; font-weight: 500; border: none; background: none; cursor: pointer; text-align: left; width: 100%; transition: background .2s, color .2s; }
+        .nav-item svg, .nav-item i { flex-shrink: 0; }
+        .nav-item:hover { background: hsl(217.2 32.6% 17.5% / 0.5); color: var(--foreground); }
+        .nav-item.active { background: linear-gradient(to right, hsl(210 40% 98% / 0.12), hsl(210 40% 98% / 0.05)); color: var(--foreground); box-shadow: 0 1px 2px rgba(0,0,0,0.4); }
+        .nav-item .nav-dot { margin-left: auto; height: 6px; width: 6px; border-radius: 999px; background: var(--mint); flex-shrink: 0; }
+        .history-section { flex: 1; overflow-y: auto; padding: 12px 16px; display: flex; flex-direction: column; gap: 2px; min-height: 60px; }
+        .history-section .section-label { padding: 8px 16px 6px; }
+        .history-item { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-radius: calc(var(--radius) - 2px); color: var(--muted-foreground); font-size: 13px; cursor: pointer; min-width: 0; }
+        .history-item:hover, .history-item.active { background: var(--accent); color: var(--foreground); }
+        .history-item.active { font-weight: 500; }
+        .history-title { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; }
+        .history-title span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .history-actions { display: none; flex-shrink: 0; }
+        .history-item:hover .history-actions { display: flex; }
+        .history-btn { background: none; border: none; color: var(--muted-foreground); cursor: pointer; padding: 3px; border-radius: 4px; display: flex; }
+        .history-btn:hover { color: var(--danger); background: hsl(0 62.8% 30.6% / 0.25); }
+        .sidebar-status { border-top: 1px solid var(--border); padding: 16px 24px; display: flex; flex-direction: column; gap: 10px; flex-shrink: 0; }
+        .status-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 13px; color: var(--muted-foreground); min-width: 0; }
+        .status-left { display: inline-flex; align-items: center; gap: 8px; font-weight: 500; min-width: 0; }
+        .status-left > span:last-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .status-dot { width: 8px; height: 8px; border-radius: 999px; background: hsl(215 16% 47%); flex-shrink: 0; }
+        .status-dot.online { background: var(--mint); box-shadow: 0 0 8px rgba(52,211,153,0.55); }
+        .status-dot.offline { background: #ef4444; }
+        .status-value { color: hsl(215 16% 56%); font-size: 12px; text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 110px; flex-shrink: 0; }
+
+        /* ===== Panel tengah Knowledge Base (Dribbble: Upload Knowledge,
+               drop zone putus-putus, breadcrumb, tombol + Add New,
+               tabel file; rag-web-ui: document-list Table + Badge,
+               document-upload-steps dropzone) ===== */
+        .kb-panel { width: 448px; min-width: 448px; background: hsl(222.2 84% 6.5%); border-right: 1px solid var(--border); display: flex; flex-direction: column; overflow: hidden; }
+        .kb-scroll { flex: 1; overflow-y: auto; padding: 24px; }
+        .kb-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+        .kb-head h2 { font-size: 20px; font-weight: 600; letter-spacing: -0.02em; color: var(--foreground); }
+        .kb-sub { font-size: 14px; color: var(--muted-foreground); line-height: 1.55; margin-bottom: 20px; }
+        .dropzone { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 32px 24px; text-align: center; cursor: pointer; border: 2px dashed var(--input); border-radius: var(--radius); background: transparent; transition: border-color .18s, background .18s; }
+        .dropzone:hover, .dropzone.dragover { border-color: var(--ring); background: hsl(217.2 32.6% 17.5% / 0.45); }
+        .dropzone-icon { width: 48px; height: 48px; border-radius: 999px; display: flex; align-items: center; justify-content: center; background: var(--muted); color: var(--muted-foreground); margin-bottom: 4px; }
+        .dropzone strong { font-size: 14px; font-weight: 500; color: var(--foreground); }
+        .dropzone .hint { font-size: 12px; color: var(--muted-foreground); line-height: 1.6; }
+        #kb-file-meta { font-size: 13px; color: var(--blue); font-weight: 500; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .kb-status { margin-top: 16px; padding: 12px 16px; border-radius: var(--radius); border: 1px solid var(--border); font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
+        .kb-status.loading { background: rgba(96,165,250,0.1); border-color: rgba(96,165,250,0.4); color: #bfdbfe; }
+        .kb-status.success { background: var(--mint-bg); border-color: rgba(52,211,153,0.4); color: #a7f3d0; }
+        .kb-status.warning { background: var(--amber-bg); border-color: rgba(251,191,36,0.4); color: #fde68a; }
+        .kb-status.error { background: hsl(0 62.8% 30.6% / 0.2); border-color: rgba(248,113,113,0.45); color: #fecaca; }
+        .kb-table-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 28px 0 12px; }
+        /* ui/table: w-full text-sm, header border-b, sel p-4 align-middle;
+           di panel sempit dipadatkan jadi baris kartu ala Dribbble */
+        .doc-cols { display: grid; grid-template-columns: minmax(0,1fr) 104px 52px 36px; gap: 12px; align-items: center; padding: 0 16px 10px; border-bottom: 1px solid var(--border); margin-bottom: 12px; }
+        .doc-cols .section-label { font-size: 11px; }
+        .doc-list { display: flex; flex-direction: column; gap: 10px; }
+        .doc-card { display: grid; grid-template-columns: minmax(0,1fr) 104px 52px 36px; gap: 12px; align-items: center; border: 1px solid var(--border); border-radius: var(--radius); background: var(--card); box-shadow: 0 1px 2px rgba(0,0,0,0.4); padding: 14px 16px; transition: background .15s; }
+        .doc-card:hover { background: hsl(217.2 32.6% 13%); }
+        .doc-main { display: flex; align-items: center; gap: 12px; min-width: 0; }
+        .doc-icon { width: 36px; height: 36px; border-radius: calc(var(--radius) - 2px); display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+        .doc-icon.blue { background: rgba(96,165,250,0.14); color: var(--blue); }
+        .doc-icon.orange { background: rgba(251,146,60,0.14); color: #fb923c; }
+        .doc-icon.mint { background: var(--mint-bg); color: var(--mint); }
+        .doc-text { min-width: 0; flex: 1; }
+        .doc-name-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+        .doc-name { font-size: 14px; font-weight: 500; color: var(--foreground); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .doc-meta { font-size: 12px; color: var(--muted-foreground); margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .doc-chunks { font-size: 14px; color: var(--foreground); font-weight: 500; text-align: left; }
+        .doc-chunks small { display: block; font-size: 11px; color: var(--muted-foreground); font-weight: 400; }
+        .btn-delete { background: none; border: none; color: var(--muted-foreground); cursor: pointer; height: 36px; width: 36px; border-radius: calc(var(--radius) - 2px); display: inline-flex; align-items: center; justify-content: center; }
+        .btn-delete:hover:not(:disabled) { color: var(--danger); background: hsl(0 62.8% 30.6% / 0.25); }
+        .btn-delete:disabled { opacity: 0.3; cursor: not-allowed; }
+        .kb-empty { font-size: 14px; color: var(--muted-foreground); text-align: center; padding: 32px 16px; }
+        .kb-foot { border-top: 1px solid var(--border); padding: 14px 24px; display: flex; gap: 24px; font-size: 13px; color: var(--muted-foreground); flex-shrink: 0; }
+        .kb-foot b { color: var(--foreground); font-weight: 600; }
+
+        /* ===== Panel kanan Chat (Dribbble: header AI Assistant + RAG
+               Active, kartu asisten, bubble user gelap/terang kontras,
+               input membulat + tombol kirim kotak, disclaimer;
+               rag-web-ui chat: bubble max-w-[80%] rounded-lg px-4 py-2,
+               avatar h-8 w-8 rounded-full, input h-10 rounded-md
+               border-input, tombol bg-primary) ===== */
+        .chat-panel { flex: 1; display: flex; flex-direction: column; background: hsl(222.2 84% 5.8%); min-width: 0; }
+        .chat-header { height: 64px; padding: 0 24px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-shrink: 0; }
+        .chat-title-box { display: flex; align-items: center; gap: 12px; min-width: 0; }
+        .chat-avatar { width: 36px; height: 36px; border-radius: 999px; background: var(--secondary); border: 1px solid var(--border); display: flex; align-items: center; justify-content: center; color: var(--foreground); flex-shrink: 0; }
+        .chat-title { font-size: 15px; font-weight: 600; color: var(--foreground); line-height: 1.25; }
+        .rag-indicator { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted-foreground); margin-top: 2px; white-space: nowrap; }
+        .rag-dot { width: 8px; height: 8px; border-radius: 999px; background: var(--mint); box-shadow: 0 0 8px rgba(52,211,153,0.6); flex-shrink: 0; }
+        .rag-indicator.off .rag-dot { background: hsl(215 16% 47%); box-shadow: none; }
+        .chat-controls { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
+        /* ui/select + ui/input: h-10 rounded-md border border-input
+           bg-background px-3 text-sm */
+        .model-select-wrapper { position: relative; display: inline-flex; align-items: center; height: 40px; background: var(--background); border: 1px solid var(--input); border-radius: calc(var(--radius) - 2px); padding: 0 32px 0 12px; }
+        .model-select-wrapper:focus-within { outline: 2px solid var(--ring); outline-offset: 2px; }
+        .model-select-dropdown { background: transparent; border: none; color: var(--foreground); font-size: 14px; font-weight: 500; cursor: pointer; outline: none; appearance: none; -webkit-appearance: none; }
+        .model-select-dropdown option { background: var(--popover); color: var(--foreground); }
+        .model-select-arrow { position: absolute; right: 10px; pointer-events: none; color: var(--muted-foreground); display: flex; }
+        .rag-toggle-wrapper { display: inline-flex; align-items: center; gap: 10px; height: 40px; background: var(--background); border: 1px solid var(--input); border-radius: calc(var(--radius) - 2px); padding: 0 12px; cursor: pointer; user-select: none; font-size: 14px; font-weight: 500; }
+        /* ui/switch: h-6 w-11 rounded-full, thumb h-5 w-5
+           translate-x-5 saat checked */
+        .rag-toggle-switch { position: relative; width: 44px; height: 24px; flex-shrink: 0; }
+        .rag-toggle-switch input { opacity: 0; width: 0; height: 0; position: absolute; }
+        .rag-toggle-slider { position: absolute; inset: 0; background: var(--input); border: 2px solid transparent; border-radius: 999px; transition: background .18s; }
+        .rag-toggle-slider::before { content: ''; position: absolute; width: 20px; height: 20px; border-radius: 999px; background: var(--background); box-shadow: 0 4px 10px rgba(0,0,0,0.45); top: 0; left: 0; transition: transform .18s; }
+        .rag-toggle-switch input:checked + .rag-toggle-slider { background: var(--mint); }
+        .rag-toggle-switch input:checked + .rag-toggle-slider::before { transform: translateX(20px); background: #fff; }
+        .rag-toggle-state { color: var(--mint); min-width: 32px; }
+        .rag-toggle-wrapper.rag-off .rag-toggle-state { color: var(--muted-foreground); }
+        .chat-scroll { flex: 1; overflow-y: auto; padding: 32px 32px 24px; }
+        .chat-inner { max-width: 768px; margin: 0 auto; }
+        .zero-state { display: flex; flex-direction: column; align-items: center; text-align: center; padding-top: 4vh; }
+        .zero-icon { width: 56px; height: 56px; border-radius: 999px; background: var(--muted); border: 1px solid var(--border); display: flex; align-items: center; justify-content: center; color: var(--foreground); margin-bottom: 20px; }
+        .zero-title { font-size: 24px; font-weight: 600; letter-spacing: -0.02em; color: var(--foreground); line-height: 1.3; max-width: 560px; }
+        .zero-sub { font-size: 14px; color: var(--muted-foreground); line-height: 1.65; max-width: 560px; margin: 12px 0 32px; }
+        .suggestions { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; width: 100%; }
+        .prompt-card { border: 1px solid var(--border); border-radius: var(--radius); background: var(--card); box-shadow: 0 1px 2px rgba(0,0,0,0.4); padding: 20px; text-align: left; cursor: pointer; transition: background .15s; color: inherit; }
+        .prompt-card:hover { background: hsl(217.2 32.6% 12%); }
+        .prompt-card-icon { color: var(--muted-foreground); margin-bottom: 12px; display: flex; }
+        .prompt-card-title { font-size: 15px; font-weight: 600; letter-spacing: -0.01em; color: var(--foreground); margin-bottom: 6px; }
+        .prompt-card-desc { font-size: 13px; color: var(--muted-foreground); line-height: 1.6; }
+        #messages-feed { display: none; flex-direction: column; gap: 24px; }
+        .turn-row { display: flex; gap: 12px; }
+        .turn-row.user { flex-direction: row-reverse; }
+        .avatar-box { width: 32px; height: 32px; border-radius: 999px; background: var(--muted); border: 1px solid var(--border); display: flex; align-items: center; justify-content: center; color: var(--muted-foreground); flex-shrink: 0; margin-top: 2px; }
+        .turn-row.user .avatar-box { background: var(--primary); color: var(--primary-foreground); border: none; }
+        .message-body { max-width: 80%; min-width: 0; }
+        .turn-row.user .message-body { display: flex; flex-direction: column; align-items: flex-end; }
+        .user-bubble { background: var(--primary); color: var(--primary-foreground); border-radius: var(--radius); padding: 10px 16px; font-size: 14px; line-height: 1.65; overflow-wrap: anywhere; white-space: pre-wrap; }
+        .assistant-card { border: 1px solid var(--border); border-radius: var(--radius); background: var(--card); box-shadow: 0 1px 2px rgba(0,0,0,0.4); padding: 16px 20px; }
+        .assistant-card.refusal { border-color: rgba(251,191,36,0.5); background: rgba(251,191,36,0.05); }
+        .refusal-label { display: flex; align-items: center; gap: 7px; font-size: 11px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--amber); margin-bottom: 10px; }
+        .msg-time { font-size: 11px; color: hsl(215 16% 52%); margin-top: 8px; }
+        .assistant-content { font-size: 14px; line-height: 1.7; color: var(--foreground); overflow-wrap: anywhere; }
         .assistant-content p { margin-bottom: 10px; }
-        .assistant-content ul, .assistant-content ol {
-            margin: 8px 0 12px 20px;
-        }
+        .assistant-content p:last-child { margin-bottom: 0; }
+        .assistant-content ul, .assistant-content ol { margin: 6px 0 10px 20px; }
         .assistant-content li { margin-bottom: 4px; }
-        .assistant-content blockquote {
-            border-left: 3px solid var(--accent-blue);
-            background: rgba(66, 133, 244, 0.05);
-            padding: 8px 14px;
-            border-radius: 0 8px 8px 0;
-            margin: 10px 0;
-            color: #c4c7c5;
-            font-style: italic;
-        }
-        .assistant-content table {
-            width: 100%;
-            border-collapse: collapse;
-            margin: 14px 0;
-            font-size: 13.5px;
-        }
-        .assistant-content th, .assistant-content td {
-            border: 1px solid var(--border-subtle);
-            padding: 8px 12px;
-            text-align: left;
-        }
-        .assistant-content th {
-            background: rgba(255, 255, 255, 0.04);
-            color: #fff;
-        }
-
-        /* Code Block Container with Copy Code Button */
-        .code-container {
-            position: relative;
-            background: var(--code-bg);
-            border: 1px solid var(--border-subtle);
-            border-radius: 10px;
-            margin: 12px 0;
-            overflow: hidden;
-        }
-        .code-header {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            background: rgba(255, 255, 255, 0.03);
-            padding: 6px 12px;
-            border-bottom: 1px solid rgba(255, 255, 255, 0.05);
-            font-size: 11px;
-            color: var(--text-muted);
-            text-transform: uppercase;
-            font-weight: 600;
-        }
-        .copy-code-btn {
-            background: transparent;
-            border: none;
-            color: var(--text-secondary);
-            font-size: 11.5px;
-            cursor: pointer;
-            display: inline-flex;
-            align-items: center;
-            gap: 4px;
-            padding: 2px 6px;
-            border-radius: 4px;
-            transition: all 0.15s;
-        }
-        .copy-code-btn:hover {
-            background: rgba(255, 255, 255, 0.1);
-            color: #fff;
-        }
-        .code-container pre {
-            margin: 0;
-            padding: 12px 14px;
-            overflow-x: auto;
-            font-family: 'Consolas', 'Courier New', monospace;
-            font-size: 13px;
-            line-height: 1.5;
-        }
-
-        /* Message Action Buttons (Copy, Regenerate, Thumbs) */
-        .message-action-bar {
-            display: flex;
-            align-items: center;
-            gap: 6px;
-            margin-top: 4px;
-            opacity: 0.85;
-        }
-
-        .action-chip-btn {
-            background: transparent;
-            border: none;
-            color: var(--text-muted);
-            cursor: pointer;
-            padding: 5px 8px;
-            border-radius: 6px;
-            font-size: 12px;
-            display: inline-flex;
-            align-items: center;
-            gap: 5px;
-            transition: all 0.15s;
-        }
-
-        .action-chip-btn:hover {
-            background: rgba(255, 255, 255, 0.08);
-            color: var(--text-primary);
-        }
-
-        .action-chip-btn.active {
-            color: var(--accent-blue);
-            background: rgba(66, 133, 244, 0.1);
-        }
-
-        /* Thinking / Shimmer Indicator */
-        .thinking-indicator {
-            display: inline-flex;
-            align-items: center;
-            gap: 8px;
-            padding: 8px 14px;
-            background: rgba(66, 133, 244, 0.08);
-            border: 1px solid rgba(66, 133, 244, 0.2);
-            border-radius: 20px;
-            font-size: 12.5px;
-            color: #8ab4f8;
-            margin-top: 4px;
-            animation: pulseGlow 1.8s infinite;
-        }
-
-        @keyframes pulseGlow {
-            0%, 100% { opacity: 0.7; transform: scale(0.99); }
-            50% { opacity: 1; transform: scale(1); }
-        }
-
-        .dot-flashing {
-            display: flex;
-            gap: 4px;
-        }
-        .dot-flashing span {
-            width: 4px;
-            height: 4px;
-            background-color: #8ab4f8;
-            border-radius: 50%;
-            animation: flash 1.2s infinite ease-in-out;
-        }
-        .dot-flashing span:nth-child(2) { animation-delay: 0.2s; }
-        .dot-flashing span:nth-child(3) { animation-delay: 0.4s; }
-        @keyframes flash {
-            0%, 80%, 100% { opacity: 0.3; transform: scale(0.8); }
-            40% { opacity: 1; transform: scale(1.2); }
-        }
-
-        /* ================= SMART FLOATING INPUT BAR ================= */
-        .input-dock {
-            position: absolute;
-            bottom: 0;
-            left: 0;
-            right: 0;
-            background: linear-gradient(180deg, transparent 0%, rgba(19, 19, 20, 0.95) 40%, #131314 100%);
-            padding: 10px 20px 18px 20px;
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-            pointer-events: none;
-            z-index: 30;
-        }
-
-        .input-dock-inner {
-            max-width: 768px;
-            width: 100%;
-            pointer-events: auto;
-            display: flex;
-            flex-direction: column;
-            gap: 8px;
-        }
-
-        .input-pill-container {
-            background: #1e1f20;
-            border: 1px solid var(--border-light);
-            border-radius: 24px;
-            padding: 8px 12px 8px 16px;
-            display: flex;
-            align-items: flex-end;
-            gap: 10px;
-            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
-            transition: border-color 0.2s, box-shadow 0.2s;
-        }
-
-        .input-pill-container:focus-within {
-            border-color: rgba(66, 133, 244, 0.6);
-            box-shadow: 0 10px 30px rgba(66, 133, 244, 0.15);
-        }
-
-        .input-action-btn {
-            background: transparent;
-            border: none;
-            color: var(--text-secondary);
-            cursor: pointer;
-            width: 34px;
-            height: 34px;
-            border-radius: 50%;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            flex-shrink: 0;
-            margin-bottom: 2px;
-            transition: all 0.15s;
-        }
-
-        .input-action-btn:hover {
-            background: rgba(255, 255, 255, 0.08);
-            color: var(--text-primary);
-        }
-
-        .chat-textarea {
-            flex: 1;
-            background: transparent;
-            border: none;
-            color: #fff;
-            font-size: 14.5px;
-            line-height: 1.5;
-            padding: 6px 0;
-            outline: none;
-            resize: none;
-            max-height: 200px;
-            min-height: 24px;
-            overflow-y: auto;
-        }
-
-        .chat-textarea::placeholder {
-            color: var(--text-muted);
-        }
-
-        /* Send / Stop Generating Button */
-        .btn-send-dock {
-            width: 36px;
-            height: 36px;
-            border-radius: 50%;
-            border: none;
-            background: #fff;
-            color: #131314;
-            cursor: pointer;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            flex-shrink: 0;
-            transition: all 0.2s ease;
-            margin-bottom: 2px;
-        }
-
-        .btn-send-dock:hover {
-            transform: scale(1.05);
-            background: #f1f3f4;
-        }
-
-        .btn-send-dock:disabled {
-            background: rgba(255, 255, 255, 0.2);
-            color: rgba(255, 255, 255, 0.4);
-            cursor: not-allowed;
-            transform: none;
-        }
-
-        .btn-send-dock.is-streaming {
-            background: #ea4335;
-            color: #fff;
-            animation: pulseStop 1.5s infinite;
-        }
-
-        @keyframes pulseStop {
-            0%, 100% { box-shadow: 0 0 0 0 rgba(234, 67, 53, 0.4); }
-            50% { box-shadow: 0 0 0 6px rgba(234, 67, 53, 0); }
-        }
-
-        .dock-disclaimer {
-            font-size: 11.5px;
-            color: var(--text-muted);
-            text-align: center;
-            letter-spacing: -0.1px;
-        }
-
-        /* Custom Scrollbars */
-        ::-webkit-scrollbar {
-            width: 6px;
-            height: 6px;
-        }
-        ::-webkit-scrollbar-track {
-            background: transparent;
-        }
-        ::-webkit-scrollbar-thumb {
-            background: rgba(255, 255, 255, 0.12);
-            border-radius: 4px;
-        }
-        ::-webkit-scrollbar-thumb:hover {
-            background: rgba(255, 255, 255, 0.25);
-        }
-
-        @media (max-width: 768px) {
-            .sidebar {
-                position: absolute;
-                top: 0;
-                bottom: 0;
-                left: 0;
-                box-shadow: 10px 0 30px rgba(0,0,0,0.5);
-            }
-            .suggestions-grid {
-                grid-template-columns: 1fr;
-            }
+        .assistant-content strong { color: var(--foreground); font-weight: 600; }
+        .assistant-content a { color: var(--blue); text-underline-offset: 4px; }
+        .assistant-content code { background: var(--muted); border-radius: 4px; padding: 2px 6px; font-size: 13px; font-family: ui-monospace, Consolas, monospace; }
+        .assistant-content pre { background: hsl(222.2 84% 3.5%); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px; overflow-x: auto; margin: 12px 0; }
+        .assistant-content pre code { background: none; padding: 0; }
+        .code-container { margin: 12px 0; }
+        .code-header { display: flex; justify-content: space-between; align-items: center; background: var(--muted); border: 1px solid var(--border); border-bottom: none; border-radius: var(--radius) var(--radius) 0 0; padding: 8px 16px; font-size: 12px; font-weight: 500; color: var(--muted-foreground); }
+        .code-container pre { margin: 0; border-radius: 0 0 var(--radius) var(--radius); }
+        .copy-code-btn { background: none; border: none; color: var(--muted-foreground); cursor: pointer; font-size: 12px; font-weight: 500; display: inline-flex; align-items: center; gap: 5px; }
+        .copy-code-btn:hover { color: var(--foreground); }
+        /* chat/answer: sitasi sebagai chip/tautan sumber di bawah jawaban */
+        .citations { margin-top: 16px; border-top: 1px solid var(--border); padding-top: 12px; }
+        .citations .section-label { display: block; margin-bottom: 10px; }
+        .citation-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+        .citation-chip { display: inline-flex; align-items: center; gap: 7px; max-width: 100%; background: hsl(217.2 32.6% 17.5% / 0.6); border: 1px solid var(--border); color: var(--blue); border-radius: calc(var(--radius) - 2px); padding: 6px 10px; font-size: 12px; font-weight: 500; }
+        .citation-chip span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .message-action-bar { display: flex; gap: 4px; margin-top: 10px; }
+        .action-chip-btn { background: none; border: none; color: var(--muted-foreground); cursor: pointer; padding: 6px 8px; border-radius: calc(var(--radius) - 2px); font-size: 12px; font-weight: 500; display: inline-flex; align-items: center; gap: 5px; }
+        .action-chip-btn:hover, .action-chip-btn.active { background: var(--accent); color: var(--accent-foreground); }
+        .thinking { display: flex; align-items: center; gap: 10px; font-size: 14px; color: var(--muted-foreground); padding: 6px 2px; }
+        .dot-flashing { display: inline-flex; gap: 4px; }
+        .dot-flashing span { width: 8px; height: 8px; border-radius: 999px; background: var(--primary); animation: bounce 1s infinite; }
+        .dot-flashing span:nth-child(2) { animation-delay: 0.15s; }
+        .dot-flashing span:nth-child(3) { animation-delay: 0.3s; }
+        @keyframes bounce { 0%, 100% { transform: translateY(0); opacity: 0.5; } 50% { transform: translateY(-4px); opacity: 1; } }
+        .input-zone { padding: 16px 32px 18px; flex-shrink: 0; }
+        .input-inner { max-width: 768px; margin: 0 auto; }
+        .input-box { display: flex; align-items: flex-end; gap: 8px; background: var(--background); border: 1px solid var(--input); border-radius: 12px; padding: 8px; box-shadow: 0 10px 30px rgba(0,0,0,0.4); }
+        .input-box:focus-within { outline: 2px solid var(--ring); outline-offset: 2px; }
+        .btn-attach { background: none; border: none; color: var(--muted-foreground); cursor: pointer; height: 40px; width: 40px; border-radius: calc(var(--radius) - 2px); display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
+        .btn-attach:hover { background: var(--accent); color: var(--accent-foreground); }
+        #chat-input { flex: 1; background: none; border: none; outline: none; resize: none; color: var(--foreground); font-size: 14px; line-height: 1.55; max-height: 170px; padding: 10px 4px; min-width: 0; }
+        #chat-input::placeholder { color: var(--muted-foreground); }
+        .btn-send { width: 40px; height: 40px; border-radius: calc(var(--radius) - 2px); border: none; background: var(--primary); color: var(--primary-foreground); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; transition: background .15s, opacity .15s; }
+        .btn-send:hover:not(:disabled) { background: hsl(210 40% 90%); }
+        .btn-send:disabled { opacity: 0.5; cursor: not-allowed; }
+        .btn-send.is-streaming { background: hsl(0 62.8% 50.6%); color: #fff; opacity: 1; }
+        .disclaimer { font-size: 12px; color: hsl(215 16% 52%); text-align: center; margin-top: 12px; }
+        @media (max-width: 1280px) { .kb-panel { width: 400px; min-width: 400px; } }
+        @media (max-width: 1080px) {
+            .sidebar { display: none; }
+            .kb-panel { display: none; }
+            .kb-panel.open { display: flex; position: absolute; left: 0; top: 0; bottom: 0; z-index: 60; box-shadow: 16px 0 40px rgba(0,0,0,0.55); }
+            .suggestions { grid-template-columns: 1fr; }
+            .chat-scroll, .input-zone { padding-left: 16px; padding-right: 16px; }
         }
     </style>
 </head>
 <body>
 
-    <!-- ================= SIDEBAR ================= -->
+    <!-- ============ SIDEBAR KIRI ============ -->
     <aside class="sidebar" id="sidebar">
-        <div class="sidebar-header">
-            <a href="/" class="sidebar-brand">
-                <div class="brand-logo-icon">
-                    <i data-lucide="sparkles" style="width:18px; height:18px;"></i>
-                </div>
-                <div>
-                    <div class="brand-title">S.O.N.A.R AI</div>
-                    <div class="brand-tag">Social Net Analyst</div>
-                </div>
-            </a>
-            <button class="sidebar-collapse-btn" id="btn-collapse-sidebar" title="Tutup Sidebar">
-                <i data-lucide="panel-left-close" style="width:18px; height:18px;"></i>
-            </button>
-        </div>
-
-        <div class="new-chat-wrapper">
-            <button class="btn-new-chat" onclick="startNewChat()">
-                <i data-lucide="plus" style="width:18px; height:18px;"></i>
-                <span>Obrolan Baru</span>
-            </button>
-        </div>
-
-        <div class="history-section" id="history-list">
-            <div class="history-label">Riwayat Analisis</div>
-            <!-- Session Items Injected dynamically -->
-        </div>
-
-        <div class="sidebar-footer">
-            <div class="status-pill">
-                <span class="status-indicator">
-                    <span class="status-dot" id="ollama-dot"></span>
-                    <span id="ollama-text" style="color:var(--text-secondary);">Ollama Backend</span>
-                </span>
-                <span id="sidebar-model-badge" style="font-size:11px; color:var(--text-muted); font-weight:600;">""" + OLLAMA_MODEL + """</span>
+        <a href="/" class="brand">
+            <div class="brand-mark"><i data-lucide="sparkles" style="width:18px;height:18px;"></i></div>
+            <div>
+                <div class="brand-title">S.O.N.A.R AI</div>
+                <div class="brand-tag">Social Net Analyst</div>
             </div>
-            <a href="/docs" target="_blank" class="footer-link-btn">
-                <i data-lucide="book-open" style="width:15px; height:15px;"></i>
-                <span>Dokumentasi API (Swagger)</span>
-            </a>
-            <a href="/data-operasional" class="footer-link-btn">
-                <i data-lucide="database" style="width:15px; height:15px;"></i>
-                <span>Data Operasional</span>
-            </a>
-            <a href="/upload" class="footer-link-btn">
-                <i data-lucide="file-up" style="width:15px; height:15px;"></i>
-                <span>Upload Dokumen</span>
-            </a>
+        </a>
+        <nav class="nav" aria-label="Navigasi S.O.N.A.R">
+            <div class="section-label">Workspace</div>
+            <a href="/" class="nav-item active"><i data-lucide="message-square" style="width:20px;height:20px;"></i> <span>Chat</span><span class="nav-dot"></span></a>
+            <button class="nav-item" onclick="focusKnowledgeBase()"><i data-lucide="library" style="width:20px;height:20px;"></i> Knowledge Base</button>
+            <a href="/data-operasional" class="nav-item"><i data-lucide="database" style="width:20px;height:20px;"></i> Data Operasional</a>
+            <a href="/docs" target="_blank" rel="noopener" class="nav-item"><i data-lucide="book-open" style="width:20px;height:20px;"></i> Dokumentasi API</a>
+            <a href="http://localhost:5601" target="_blank" rel="noopener" class="nav-item"><i data-lucide="layout-dashboard" style="width:20px;height:20px;"></i> OpenSearch Dashboards</a>
+        </nav>
+        <div class="history-section" id="history-list">
+            <div class="section-label">Riwayat Analisis</div>
+        </div>
+        <div class="sidebar-status">
+            <div class="section-label">Status Sistem</div>
+            <div class="status-row">
+                <span class="status-left"><span class="status-dot" id="ollama-dot"></span><span id="ollama-text">Ollama</span></span>
+                <span class="status-value" id="sidebar-model-badge">__OLLAMA_MODEL__</span>
+            </div>
+            <div class="status-row">
+                <span class="status-left"><span class="status-dot" id="gemini-dot"></span><span>Gemini</span></span>
+                <span class="status-value" id="gemini-state">memeriksa...</span>
+            </div>
+            <div class="status-row">
+                <span class="status-left"><span class="status-dot" id="opensearch-dot"></span><span>OpenSearch</span></span>
+                <span class="status-value" id="opensearch-state">memeriksa...</span>
+            </div>
         </div>
     </aside>
 
-    <!-- ================= MAIN CHAT CANVAS ================= -->
-    <main class="main-canvas" id="main-canvas">
-        <!-- Canvas Top Header -->
-        <header class="canvas-header">
-            <div class="header-left">
-                <button class="header-btn" id="btn-expand-sidebar" title="Buka Sidebar" style="display:none;">
-                    <i data-lucide="panel-left-open" style="width:19px; height:19px;"></i>
-                </button>
-                <div class="model-select-wrapper" title="Ganti Model AI">
-                    <i data-lucide="bot" class="model-select-icon"></i>
+    <!-- ============ PANEL TENGAH: KNOWLEDGE BASE ============ -->
+    <section class="kb-panel" id="kb-panel" aria-label="Knowledge Base">
+        <div class="kb-scroll">
+            <nav class="breadcrumb" aria-label="Breadcrumb" style="margin-bottom:14px;">
+                <span>Beranda</span><span class="crumb-sep">›</span><span class="crumb-current">Knowledge Base</span>
+            </nav>
+            <div class="kb-head">
+                <h2>Upload Knowledge</h2>
+                <button class="btn-icon" onclick="loadDocuments()" title="Muat ulang daftar dokumen"><i data-lucide="refresh-cw" style="width:15px;height:15px;"></i></button>
+            </div>
+            <p class="kb-sub">Dokumen SOP yang jadi referensi jawaban RAG. Unggah dokumen baru, chat langsung bisa menjawab dari isinya.</p>
+
+            <label class="dropzone" id="dropzone" for="kb-file-input">
+                <span class="dropzone-icon"><i data-lucide="upload-cloud" style="width:22px;height:22px;"></i></span>
+                <strong>Klik untuk unggah atau seret file ke sini</strong>
+                <span id="kb-file-meta" hidden></span>
+                <span class="hint">SOP .md, .txt, .pdf masuk knowledge base<br>Dataset komentar .csv masuk index sentimen<br>Maksimal 10 MB</span>
+            </label>
+            <input id="kb-file-input" type="file" accept=".md,.txt,.pdf,.csv" hidden>
+            <div id="kb-status" class="kb-status" role="status" aria-live="polite" hidden></div>
+
+            <div class="kb-table-head">
+                <span class="section-label">Dokumen</span>
+                <button class="btn" onclick="document.getElementById('kb-file-input').click()"><i data-lucide="plus" style="width:16px;height:16px;"></i> Tambah Baru</button>
+            </div>
+            <div class="doc-cols">
+                <span class="section-label">Nama File</span>
+                <span class="section-label">Status</span>
+                <span class="section-label">Chunk</span>
+                <span></span>
+            </div>
+            <div class="doc-list" id="doc-list">
+                <div class="kb-empty">Memuat daftar dokumen...</div>
+            </div>
+        </div>
+        <div class="kb-foot">
+            <span><b id="kb-chunk-count">–</b> chunk SOP</span>
+            <span><b id="kb-comment-count">–</b> komentar terindeks</span>
+        </div>
+    </section>
+
+    <!-- ============ PANEL KANAN: CHAT ============ -->
+    <main class="chat-panel">
+        <header class="chat-header">
+            <div class="chat-title-box">
+                <div class="chat-avatar"><i data-lucide="bot" style="width:18px;height:18px;"></i></div>
+                <div>
+                    <div class="chat-title">Asisten S.O.N.A.R</div>
+                    <div class="rag-indicator" id="rag-indicator">
+                        <span class="rag-dot"></span><span id="rag-indicator-text">RAG Aktif — jawaban hanya dari dokumen</span>
+                    </div>
+                </div>
+            </div>
+            <div class="chat-controls">
+                <div class="model-select-wrapper" title="Ganti model AI">
                     <select id="model-selector" class="model-select-dropdown" onchange="onModelChange(this.value)">
                         <option value="llama3.2:3b">Meta Llama 3.2 (3B)</option>
                         <option value="qwen2.5:3b">Qwen 2.5 (3B)</option>
+                        <option value="__GEMINI_MODEL__">Gemini Flash (gratis)</option>
                     </select>
-                    <i data-lucide="chevron-down" class="model-select-arrow"></i>
+                    <span class="model-select-arrow"><i data-lucide="chevron-down" style="width:14px;height:14px;"></i></span>
                 </div>
-            </div>
-
-            <div style="display:flex; align-items:center; gap:8px;">
-                <button class="header-btn" onclick="startNewChat()" title="Obrolan Baru (Ctrl + Shift + O)">
-                    <i data-lucide="square-pen" style="width:18px; height:18px;"></i>
-                </button>
+                <label class="rag-toggle-wrapper" id="rag-toggle-wrapper" title="RAG aktif: jawaban hanya dari dokumen/SOP. RAG mati: jawaban bebas dari pengetahuan model.">
+                    <span>RAG</span>
+                    <span class="rag-toggle-switch">
+                        <input type="checkbox" id="rag-toggle" checked onchange="onRagToggle(this.checked)">
+                        <span class="rag-toggle-slider"></span>
+                    </span>
+                    <span class="rag-toggle-state" id="rag-toggle-state">Aktif</span>
+                </label>
+                <button class="btn-icon" onclick="startNewChat()" title="Obrolan baru"><i data-lucide="square-pen" style="width:18px;height:18px;"></i></button>
             </div>
         </header>
 
-        <!-- Scrollable Chat View -->
-        <div class="chat-scroll-area" id="chat-scroll-area">
-            <div class="chat-content-container" id="chat-content-container">
-                
-                <!-- Zero State / Empty Banner -->
+        <div class="chat-scroll" id="chat-scroll-area">
+            <div class="chat-inner">
                 <div class="zero-state" id="zero-state">
-                    <div class="zero-icon-glow">
-                        <i data-lucide="compass" style="width:32px; height:32px;"></i>
-                    </div>
+                    <div class="zero-icon"><i data-lucide="compass" style="width:28px;height:28px;"></i></div>
                     <h1 class="zero-title">Mau analisis isu media sosial apa hari ini?</h1>
-                    <p class="zero-subtitle">
-                        Investigasi sentimen publik, akar masalah keluhan pelanggan, dan rekomendasi respons mitigasi krisis komunikasi secara instan.
-                    </p>
-
-                    <div class="suggestions-grid">
-                        <div class="prompt-card" onclick="sendSuggestion('Apa akar penyebab utama lonjakan keluhan transaksi QRIS yang timeout dan gagal belakangan ini?')">
-                            <div class="prompt-card-icon">≡ƒÆ│</div>
+                    <p class="zero-sub">Investigasi sentimen publik, akar masalah keluhan pelanggan, dan rekomendasi respons mitigasi krisis komunikasi. Mode RAG aktif berarti jawaban hanya dari dokumen di knowledge base.</p>
+                    <div class="suggestions">
+                        <button class="prompt-card" onclick="sendSuggestion('Apa akar penyebab utama lonjakan keluhan transaksi QRIS yang timeout dan gagal belakangan ini?')">
+                            <span class="prompt-card-icon"><i data-lucide="credit-card" style="width:19px;height:19px;"></i></span>
                             <div class="prompt-card-title">Isu Transaksi QRIS Gagal</div>
                             <div class="prompt-card-desc">Analisis faktor pemicu kegagalan payment gateway dan sentimen saldo terpotong.</div>
-                        </div>
-
-                        <div class="prompt-card" onclick="sendSuggestion('Bagaimana respon netizen terhadap update aplikasi v2.4 dan keluhan performa lag atau force close?')">
-                            <div class="prompt-card-icon">≡ƒô▒</div>
+                        </button>
+                        <button class="prompt-card" onclick="sendSuggestion('Bagaimana respon netizen terhadap update aplikasi v2.4 dan keluhan performa lag atau force close?')">
+                            <span class="prompt-card-icon"><i data-lucide="smartphone" style="width:19px;height:19px;"></i></span>
                             <div class="prompt-card-title">Respon Update App v2.4</div>
                             <div class="prompt-card-desc">Review keluhan bug, crash, dan perubahan UX pasca pembaruan versi.</div>
-                        </div>
-
-                        <div class="prompt-card" onclick="sendSuggestion('Mengapa netizen banyak mengeluhkan respon Customer Service yang lambat dan jawaban bot yang berulang?')">
-                            <div class="prompt-card-icon">≡ƒÄº</div>
+                        </button>
+                        <button class="prompt-card" onclick="sendSuggestion('Mengapa netizen banyak mengeluhkan respon Customer Service yang lambat dan jawaban bot yang berulang?')">
+                            <span class="prompt-card-icon"><i data-lucide="headphones" style="width:19px;height:19px;"></i></span>
                             <div class="prompt-card-title">Analisis Komplain CS</div>
                             <div class="prompt-card-desc">Kajian waktu respon layanan pelanggan dan sentimen penanganan tiket kendala.</div>
-                        </div>
-
-                        <div class="prompt-card" onclick="sendSuggestion('Berikan rekomendasi rencana holding statement dan strategi mitigasi krisis komunikasi untuk meredakan komplain massal.')">
-                            <div class="prompt-card-icon">≡ƒ¢í∩╕Å</div>
+                        </button>
+                        <button class="prompt-card" onclick="sendSuggestion('Berikan rekomendasi rencana holding statement dan strategi mitigasi krisis komunikasi untuk meredakan komplain massal.')">
+                            <span class="prompt-card-icon"><i data-lucide="shield" style="width:19px;height:19px;"></i></span>
                             <div class="prompt-card-title">Mitigasi Krisis Komunikasi</div>
-                            <div class="prompt-card-desc">Rekomendasi pernyataan resmi dan mitigasi taktis lintas tim teknis & PR.</div>
-                        </div>
+                            <div class="prompt-card-desc">Rekomendasi pernyataan resmi dan mitigasi taktis lintas tim teknis dan PR.</div>
+                        </button>
                     </div>
                 </div>
-
-                <!-- Chat Messages Feed -->
-                <div id="messages-feed" style="display:none; flex-direction:column; gap:24px;"></div>
-
+                <div id="messages-feed"></div>
             </div>
         </div>
 
-        <!-- ================= SMART FLOATING INPUT BAR ================= -->
-        <div class="input-dock">
-            <div class="input-dock-inner">
-                <div class="input-pill-container">
-                    <button class="input-action-btn" title="Upload Dokumen / Dataset CSV" onclick="window.location.href='/upload'">
-                        <i data-lucide="paperclip" style="width:18px; height:18px;"></i>
+        <div class="input-zone">
+            <div class="input-inner">
+                <div class="input-box">
+                    <button class="btn-attach" title="Unggah dokumen ke knowledge base" onclick="document.getElementById('kb-file-input').click()">
+                        <i data-lucide="paperclip" style="width:18px;height:18px;"></i>
                     </button>
-                    
-                    <textarea 
-                        id="chat-input" 
-                        class="chat-textarea" 
-                        placeholder="Ketik pertanyaan investigasi media sosial di sini... (Shift + Enter untuk baris baru)" 
-                        rows="1"
-                    ></textarea>
-
-                    <button id="btn-send" class="btn-send-dock" title="Kirim Pesan (Enter)" onclick="handleSendClick()">
-                        <i data-lucide="arrow-up" style="width:19px; height:19px;" id="send-icon"></i>
+                    <textarea id="chat-input" placeholder="Tanyakan soal insiden, SOP, atau sentimen netizen... (Shift + Enter untuk baris baru)" rows="1"></textarea>
+                    <button id="btn-send" class="btn-send" title="Kirim pesan (Enter)" onclick="handleSendClick()">
+                        <i data-lucide="arrow-up" style="width:18px;height:18px;"></i>
                     </button>
                 </div>
-                <div class="dock-disclaimer">
-                    S.O.N.A.R dapat membuat kesalahan. Verifikasi data kritis media sosial Anda. Tekan <b>Ctrl+K</b> untuk fokus input.
-                </div>
+                <div class="disclaimer">S.O.N.A.R dapat membuat kesalahan. Verifikasi informasi penting dari dokumen sumbernya.</div>
             </div>
         </div>
     </main>
 
-    <!-- ================= JAVASCRIPT LOGIC ================= -->
     <script>
-        // DOM Elements
-        const sidebar = document.getElementById('sidebar');
-        const btnCollapseSidebar = document.getElementById('btn-collapse-sidebar');
-        const btnExpandSidebar = document.getElementById('btn-expand-sidebar');
         const chatInput = document.getElementById('chat-input');
         const btnSend = document.getElementById('btn-send');
-        const sendIcon = document.getElementById('send-icon');
         const chatScrollArea = document.getElementById('chat-scroll-area');
         const zeroState = document.getElementById('zero-state');
         const messagesFeed = document.getElementById('messages-feed');
         const historyList = document.getElementById('history-list');
 
-        // State Management
         let isStreaming = false;
         let currentAbortController = null;
         let activeSessionId = null;
         let sessions = [];
-        let currentSelectedModel = localStorage.getItem('sonar_selected_model') || '""" + OLLAMA_MODEL + """';
+        let currentSelectedModel = localStorage.getItem('sonar_selected_model') || '__OLLAMA_MODEL__';
+        let useRag = localStorage.getItem('sonar_use_rag') !== 'false';
 
+        // Penolakan deterministik backend (gerbang relevansi gagal, tanpa
+        // LLM). Dikenali dari awal teks persisnya supaya tampil sebagai
+        // kartu peringatan, bukan jawaban model biasa.
+        const REFUSAL_PREFIX = 'Maaf, informasi tersebut tidak ada di dokumen';
+
+        function refreshIcons() { if (window.lucide) window.lucide.createIcons(); }
+        function escapeHtml(text) {
+            const div = document.createElement('div');
+            div.textContent = text == null ? '' : String(text);
+            return div.innerHTML;
+        }
+        function formatTime(ts) {
+            if (!ts) return '';
+            const d = new Date(ts);
+            if (isNaN(d)) return '';
+            return d.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
+        }
+
+        // ================= RAG TOGGLE & MODEL =================
+        function onRagToggle(checked) {
+            useRag = checked;
+            localStorage.setItem('sonar_use_rag', checked ? 'true' : 'false');
+            updateRagToggle();
+        }
+        function updateRagToggle() {
+            const toggle = document.getElementById('rag-toggle');
+            const wrapper = document.getElementById('rag-toggle-wrapper');
+            const state = document.getElementById('rag-toggle-state');
+            const indicator = document.getElementById('rag-indicator');
+            const indicatorText = document.getElementById('rag-indicator-text');
+            if (toggle) toggle.checked = useRag;
+            if (wrapper) wrapper.classList.toggle('rag-off', !useRag);
+            if (state) state.textContent = useRag ? 'Aktif' : 'Mati';
+            if (indicator) indicator.classList.toggle('off', !useRag);
+            if (indicatorText) indicatorText.textContent = useRag
+                ? 'RAG Aktif — jawaban hanya dari dokumen'
+                : 'RAG Mati — jawaban bebas dari pengetahuan model';
+        }
         function onModelChange(newModel) {
             currentSelectedModel = newModel;
             localStorage.setItem('sonar_selected_model', newModel);
             updateModelBadges();
         }
-
         function updateModelBadges() {
             const selector = document.getElementById('model-selector');
-            if (selector && selector.value !== currentSelectedModel) {
-                selector.value = currentSelectedModel;
-            }
-            const sidebarBadge = document.getElementById('sidebar-model-badge');
-            if (sidebarBadge) {
-                sidebarBadge.textContent = currentSelectedModel;
-            }
+            if (selector && selector.value !== currentSelectedModel) selector.value = currentSelectedModel;
+            const badge = document.getElementById('sidebar-model-badge');
+            if (badge) badge.textContent = currentSelectedModel;
         }
 
-        // Configure Marked with Highlight.js
         marked.setOptions({
             breaks: true,
             gfm: true,
             highlight: function(code, lang) {
-                if (lang && hljs.getLanguage(lang)) {
-                    return hljs.highlight(code, { language: lang }).value;
-                }
+                if (lang && hljs.getLanguage(lang)) return hljs.highlight(code, { language: lang }).value;
                 return hljs.highlightAuto(code).value;
             }
         });
 
-        // Initialize Lucide Icons
-        function refreshIcons() {
-            if (window.lucide) {
-                window.lucide.createIcons();
+        // ================= SITASI & PENOLAKAN =================
+        // Footer sumber deterministik backend berbentuk:
+        //   \n\nSumber: [source: nama-file.md], [source: comment-...]
+        // Pisahkan dari isi jawaban lalu tampilkan sebagai kartu sitasi.
+        // Label [source: ...] inline di tengah jawaban juga dikumpulkan.
+        function splitCitations(rawText) {
+            let text = rawText || '';
+            const labels = [];
+            const footerMatch = text.match(/\n+Sumber:\s*((?:\[source:[^\]]+\][,\s]*)+)\s*$/);
+            if (footerMatch) {
+                text = text.slice(0, footerMatch.index).trimEnd();
             }
+            const re = /\[source:\s*([^|\]]+?)(?:\s*\|[^\]]*)?\]/g;
+            let m;
+            const scanText = footerMatch ? footerMatch[1] : text;
+            while ((m = re.exec(scanText)) !== null) {
+                const label = m[1].trim();
+                if (label && !labels.includes(label)) labels.push(label);
+            }
+            // Label inline di badan jawaban diganti penanda ringkas.
+            text = text.replace(/\[source:\s*([^|\]]+?)(?:\s*\|[^\]]*)?\]/g, (full, label) => {
+                const clean = label.trim();
+                if (clean && !labels.includes(clean)) labels.push(clean);
+                return '';
+            }).replace(/[ \t]{2,}/g, ' ').trim();
+            return { text, labels };
+        }
+        function isRefusal(rawText) {
+            return (rawText || '').trimStart().startsWith(REFUSAL_PREFIX);
+        }
+        function renderAssistantHtml(rawText) {
+            const { text, labels } = splitCitations(rawText);
+            let html = formatMarkdownWithCodeCopy(text);
+            if (labels.length > 0) {
+                const chips = labels.map(label =>
+                    `<span class="citation-chip" title="${escapeHtml(label)}"><i data-lucide="file-text" style="width:13px;height:13px;flex-shrink:0;"></i><span>${escapeHtml(label)}</span></span>`
+                ).join('');
+                html += `<div class="citations"><span class="section-label">Sumber Dokumen</span><div class="citation-chips">${chips}</div></div>`;
+            }
+            return html;
         }
 
-        // ================= SESSION & LOCALSTORAGE =================
+        function formatMarkdownWithCodeCopy(rawText) {
+            if (!rawText) return '';
+            const temp = document.createElement('div');
+            temp.innerHTML = marked.parse(rawText);
+            temp.querySelectorAll('pre').forEach(pre => {
+                const codeEl = pre.querySelector('code');
+                const langClass = codeEl ? Array.from(codeEl.classList).find(c => c.startsWith('language-')) : null;
+                const langName = langClass ? langClass.replace('language-', '') : 'CODE';
+                const container = document.createElement('div');
+                container.className = 'code-container';
+                const header = document.createElement('div');
+                header.className = 'code-header';
+                header.innerHTML = `<span>${escapeHtml(langName)}</span><button class="copy-code-btn" onclick="copyCodeSnippet(this)"><i data-lucide="copy" style="width:13px;height:13px;"></i> Salin Kode</button>`;
+                pre.parentNode.insertBefore(container, pre);
+                container.appendChild(header);
+                container.appendChild(pre);
+            });
+            return temp.innerHTML;
+        }
+        window.copyCodeSnippet = function(button) {
+            const pre = button.closest('.code-container').querySelector('pre code');
+            if (!pre) return;
+            navigator.clipboard.writeText(pre.innerText).then(() => {
+                const original = button.innerHTML;
+                button.innerHTML = '<i data-lucide="check" style="width:13px;height:13px;color:#34d399;"></i> Tersalin!';
+                refreshIcons();
+                setTimeout(() => { button.innerHTML = original; refreshIcons(); }, 2000);
+            });
+        };
+        // ================= SESI & RIWAYAT =================
         function loadSessionsFromStorage() {
             try {
                 const stored = localStorage.getItem('sonar_sessions');
                 sessions = stored ? JSON.parse(stored) : [];
-            } catch (e) {
-                sessions = [];
-            }
+            } catch (e) { sessions = []; }
         }
-
         function saveSessionsToStorage() {
-            try {
-                localStorage.setItem('sonar_sessions', JSON.stringify(sessions));
-            } catch (e) {}
+            try { localStorage.setItem('sonar_sessions', JSON.stringify(sessions)); } catch (e) {}
         }
-
-        function getActiveSession() {
-            return sessions.find(s => s.id === activeSessionId);
-        }
-
+        function getActiveSession() { return sessions.find(s => s.id === activeSessionId); }
         function renderSessionsList() {
-            // Keep header label
-            historyList.innerHTML = '<div class="history-label">Riwayat Analisis</div>';
-            
+            historyList.innerHTML = '<div class="section-label">Riwayat Analisis</div>';
             if (sessions.length === 0) {
-                const emptyMsg = document.createElement('div');
-                emptyMsg.style.cssText = 'font-size:12px; color:var(--text-muted); padding:10px; font-style:italic;';
-                emptyMsg.textContent = 'Belum ada riwayat obrolan.';
-                historyList.appendChild(emptyMsg);
+                const empty = document.createElement('div');
+                empty.style.cssText = 'font-size:12px;color:var(--text-3);padding:6px 10px;font-style:italic;';
+                empty.textContent = 'Belum ada riwayat obrolan.';
+                historyList.appendChild(empty);
                 return;
             }
-
             sessions.forEach(sess => {
                 const item = document.createElement('div');
-                item.className = `history-item ${sess.id === activeSessionId ? 'active' : ''}`;
-                item.onclick = (e) => {
-                    if (e.target.closest('.history-btn')) return;
-                    switchSession(sess.id);
-                };
-
+                item.className = 'history-item' + (sess.id === activeSessionId ? ' active' : '');
+                item.onclick = (e) => { if (!e.target.closest('.history-btn')) switchSession(sess.id); };
                 const titleBox = document.createElement('div');
                 titleBox.className = 'history-title';
-                titleBox.innerHTML = `<i data-lucide="message-square" style="width:14px; height:14px; flex-shrink:0;"></i> <span>${escapeHtml(sess.title)}</span>`;
-
-                const actionsBox = document.createElement('div');
-                actionsBox.className = 'history-actions';
-
-                const deleteBtn = document.createElement('button');
-                deleteBtn.className = 'history-btn';
-                deleteBtn.title = 'Hapus Obrolan';
-                deleteBtn.innerHTML = '<i data-lucide="trash-2" style="width:13px; height:13px;"></i>';
-                deleteBtn.onclick = (e) => {
-                    e.stopPropagation();
-                    deleteSession(sess.id);
-                };
-
-                actionsBox.appendChild(deleteBtn);
+                titleBox.title = sess.title;
+                titleBox.innerHTML = `<i data-lucide="message-square" style="width:14px;height:14px;flex-shrink:0;"></i><span>${escapeHtml(sess.title)}</span>`;
+                const actions = document.createElement('div');
+                actions.className = 'history-actions';
+                const del = document.createElement('button');
+                del.className = 'history-btn';
+                del.title = 'Hapus obrolan';
+                del.innerHTML = '<i data-lucide="trash-2" style="width:13px;height:13px;"></i>';
+                del.onclick = (e) => { e.stopPropagation(); deleteSession(sess.id); };
+                actions.appendChild(del);
                 item.appendChild(titleBox);
-                item.appendChild(actionsBox);
+                item.appendChild(actions);
                 historyList.appendChild(item);
             });
-
             refreshIcons();
         }
-
         function switchSession(sessionId) {
             if (isStreaming) return;
             activeSessionId = sessionId;
             renderSessionsList();
             renderActiveSessionMessages();
         }
-
         function deleteSession(sessionId) {
-            if (confirm('Hapus sesi obrolan ini?')) {
-                sessions = sessions.filter(s => s.id !== sessionId);
-                saveSessionsToStorage();
-                if (activeSessionId === sessionId) {
-                    activeSessionId = sessions.length > 0 ? sessions[0].id : null;
-                }
-                renderSessionsList();
-                renderActiveSessionMessages();
-            }
+            if (!confirm('Hapus sesi obrolan ini?')) return;
+            sessions = sessions.filter(s => s.id !== sessionId);
+            saveSessionsToStorage();
+            if (activeSessionId === sessionId) activeSessionId = sessions.length > 0 ? sessions[0].id : null;
+            renderSessionsList();
+            renderActiveSessionMessages();
         }
-
         function startNewChat() {
-            if (isStreaming && currentAbortController) {
-                currentAbortController.abort();
-            }
+            if (isStreaming && currentAbortController) currentAbortController.abort();
             activeSessionId = null;
             renderSessionsList();
             renderActiveSessionMessages();
@@ -2706,203 +2795,97 @@ async def serve_chatbot_ui():
             autoResizeTextarea();
             chatInput.focus();
         }
-
         function renderActiveSessionMessages() {
             const current = getActiveSession();
             messagesFeed.innerHTML = '';
-
             if (!current || current.messages.length === 0) {
                 zeroState.style.display = 'flex';
                 messagesFeed.style.display = 'none';
             } else {
                 zeroState.style.display = 'none';
                 messagesFeed.style.display = 'flex';
-
-                current.messages.forEach(msg => {
-                    renderMessageBubble(msg.role, msg.content, false);
-                });
+                current.messages.forEach(msg => renderMessageBubble(msg.role, msg.content, msg.ts));
                 chatScrollArea.scrollTop = chatScrollArea.scrollHeight;
             }
             refreshIcons();
         }
 
-        // ================= AUTO RESIZE TEXTAREA =================
-        function autoResizeTextarea() {
-            chatInput.style.height = 'auto';
-            chatInput.style.height = Math.min(chatInput.scrollHeight, 200) + 'px';
-            btnSend.disabled = !chatInput.value.trim() && !isStreaming;
-        }
-
-        chatInput.addEventListener('input', autoResizeTextarea);
-
-        // Keyboard Shortcuts
-        chatInput.addEventListener('keydown', (e) => {
-            if (e.key === 'Enter' && !e.shiftKey) {
-                e.preventDefault();
-                if (!btnSend.disabled) {
-                    handleSendClick();
-                }
-            }
-        });
-
-        window.addEventListener('keydown', (e) => {
-            if ((e.ctrlKey || e.metaKey) && e.key === 'k') {
-                e.preventDefault();
-                chatInput.focus();
-            }
-        });
-
-        // Sidebar Toggle
-        btnCollapseSidebar.addEventListener('click', () => {
-            sidebar.classList.add('collapsed');
-            btnExpandSidebar.style.display = 'flex';
-        });
-
-        btnExpandSidebar.addEventListener('click', () => {
-            sidebar.classList.remove('collapsed');
-            btnExpandSidebar.style.display = 'none';
-        });
-
-        // ================= MESSAGE RENDERING =================
-        function escapeHtml(text) {
-            const div = document.createElement('div');
-            div.textContent = text;
-            return div.innerHTML;
-        }
-
-        function renderMessageBubble(role, content, isStreamingBubble = false) {
+        // ================= RENDER PESAN =================
+        function renderMessageBubble(role, content, ts) {
             const turnRow = document.createElement('div');
-            turnRow.className = `turn-row ${role}`;
-
-            const avatarBox = document.createElement('div');
-            avatarBox.className = 'avatar-box';
-
-            if (role === 'assistant') {
-                avatarBox.innerHTML = '<i data-lucide="sparkles" style="width:16px; height:16px;"></i>';
-            } else {
-                avatarBox.innerHTML = '<i data-lucide="user" style="width:16px; height:16px;"></i>';
-            }
-
-            const messageBody = document.createElement('div');
-            messageBody.className = 'message-body';
-
+            turnRow.className = 'turn-row ' + role;
+            const avatar = document.createElement('div');
+            avatar.className = 'avatar-box';
+            avatar.innerHTML = role === 'assistant'
+                ? '<i data-lucide="sparkles" style="width:15px;height:15px;"></i>'
+                : '<i data-lucide="user" style="width:15px;height:15px;"></i>';
+            const body = document.createElement('div');
+            body.className = 'message-body';
             if (role === 'user') {
                 const bubble = document.createElement('div');
-                bubble.className = 'user-text-bubble';
+                bubble.className = 'user-bubble';
                 bubble.textContent = content;
-                messageBody.appendChild(bubble);
+                body.appendChild(bubble);
             } else {
-                const assistantContent = document.createElement('div');
-                assistantContent.className = 'assistant-content';
-                assistantContent.innerHTML = formatMarkdownWithCodeCopy(content);
-                messageBody.appendChild(assistantContent);
-
-                if (!isStreamingBubble) {
-                    const actionBar = createMessageActionBar(content, assistantContent);
-                    messageBody.appendChild(actionBar);
+                const card = document.createElement('div');
+                card.className = 'assistant-card' + (isRefusal(content) ? ' refusal' : '');
+                if (isRefusal(content)) {
+                    card.innerHTML = '<div class="refusal-label"><i data-lucide="alert-triangle" style="width:14px;height:14px;"></i> Di luar konteks dokumen</div>';
                 }
+                const contentEl = document.createElement('div');
+                contentEl.className = 'assistant-content';
+                contentEl.innerHTML = renderAssistantHtml(content);
+                card.appendChild(contentEl);
+                body.appendChild(card);
+                body.appendChild(createMessageActionBar(content));
             }
-
-            turnRow.appendChild(avatarBox);
-            turnRow.appendChild(messageBody);
+            const time = formatTime(ts);
+            if (time) {
+                const timeEl = document.createElement('div');
+                timeEl.className = 'msg-time';
+                timeEl.textContent = time;
+                body.appendChild(timeEl);
+            }
+            turnRow.appendChild(avatar);
+            turnRow.appendChild(body);
             messagesFeed.appendChild(turnRow);
             refreshIcons();
-            return { turnRow, messageBody };
+            return { turnRow, body };
         }
-
-        function formatMarkdownWithCodeCopy(rawText) {
-            if (!rawText) return '';
-            let html = marked.parse(rawText);
-
-            // Wrap <pre><code> into .code-container with copy button
-            const temp = document.createElement('div');
-            temp.innerHTML = html;
-
-            temp.querySelectorAll('pre').forEach(pre => {
-                const codeEl = pre.querySelector('code');
-                const langClass = codeEl ? Array.from(codeEl.classList).find(c => c.startsWith('language-')) : null;
-                const langName = langClass ? langClass.replace('language-', '') : 'CODE';
-
-                const container = document.createElement('div');
-                container.className = 'code-container';
-
-                const header = document.createElement('div');
-                header.className = 'code-header';
-                header.innerHTML = `<span>${langName}</span><button class="copy-code-btn" onclick="copyCodeSnippet(this)"><i data-lucide="copy" style="width:13px; height:13px;"></i> Salin Kode</button>`;
-
-                pre.parentNode.insertBefore(container, pre);
-                container.appendChild(header);
-                container.appendChild(pre);
-            });
-
-            return temp.innerHTML;
-        }
-
-        window.copyCodeSnippet = function(button) {
-            const pre = button.closest('.code-container').querySelector('pre code');
-            if (!pre) return;
-            navigator.clipboard.writeText(pre.innerText).then(() => {
-                const originalHtml = button.innerHTML;
-                button.innerHTML = '<i data-lucide="check" style="width:13px; height:13px; color:#34d399;"></i> Tersalin!';
-                refreshIcons();
-                setTimeout(() => {
-                    button.innerHTML = originalHtml;
-                    refreshIcons();
-                }, 2000);
-            });
-        };
-
-        function createMessageActionBar(text, contentElement) {
+        function createMessageActionBar(text) {
             const bar = document.createElement('div');
             bar.className = 'message-action-bar';
-
-            // Copy button
             const btnCopy = document.createElement('button');
             btnCopy.className = 'action-chip-btn';
-            btnCopy.innerHTML = '<i data-lucide="copy" style="width:14px; height:14px;"></i> <span>Salin</span>';
+            btnCopy.innerHTML = '<i data-lucide="copy" style="width:14px;height:14px;"></i><span>Salin</span>';
             btnCopy.onclick = () => {
                 navigator.clipboard.writeText(text).then(() => {
-                    btnCopy.innerHTML = '<i data-lucide="check" style="width:14px; height:14px; color:#34d399;"></i> <span>Tersalin!</span>';
+                    btnCopy.innerHTML = '<i data-lucide="check" style="width:14px;height:14px;color:#34d399;"></i><span>Tersalin!</span>';
                     refreshIcons();
                     setTimeout(() => {
-                        btnCopy.innerHTML = '<i data-lucide="copy" style="width:14px; height:14px;"></i> <span>Salin</span>';
+                        btnCopy.innerHTML = '<i data-lucide="copy" style="width:14px;height:14px;"></i><span>Salin</span>';
                         refreshIcons();
                     }, 2000);
                 });
             };
-
-            // Regenerate button
             const btnRegen = document.createElement('button');
             btnRegen.className = 'action-chip-btn';
-            btnRegen.innerHTML = '<i data-lucide="rotate-ccw" style="width:14px; height:14px;"></i> <span>Buat Ulang</span>';
+            btnRegen.innerHTML = '<i data-lucide="rotate-ccw" style="width:14px;height:14px;"></i><span>Buat Ulang</span>';
             btnRegen.onclick = () => {
                 const current = getActiveSession();
                 if (current && current.messages.length >= 2) {
-                    const lastUserMsg = [...current.messages].reverse().find(m => m.role === 'user');
-                    if (lastUserMsg) {
-                        chatInput.value = lastUserMsg.content;
-                        handleSendClick();
-                    }
+                    const lastUser = [...current.messages].reverse().find(m => m.role === 'user');
+                    if (lastUser) { chatInput.value = lastUser.content; handleSendClick(); }
                 }
             };
-
-            // Thumbs Up / Down
             const btnUp = document.createElement('button');
             btnUp.className = 'action-chip-btn';
-            btnUp.innerHTML = '<i data-lucide="thumbs-up" style="width:14px; height:14px;"></i>';
-            btnUp.onclick = () => {
-                btnUp.classList.toggle('active');
-                btnDown.classList.remove('active');
-            };
-
+            btnUp.innerHTML = '<i data-lucide="thumbs-up" style="width:14px;height:14px;"></i>';
             const btnDown = document.createElement('button');
             btnDown.className = 'action-chip-btn';
-            btnDown.innerHTML = '<i data-lucide="thumbs-down" style="width:14px; height:14px;"></i>';
-            btnDown.onclick = () => {
-                btnDown.classList.toggle('active');
-                btnUp.classList.remove('active');
-            };
-
+            btnDown.innerHTML = '<i data-lucide="thumbs-down" style="width:14px;height:14px;"></i>';
+            btnUp.onclick = () => { btnUp.classList.toggle('active'); btnDown.classList.remove('active'); };
+            btnDown.onclick = () => { btnDown.classList.toggle('active'); btnUp.classList.remove('active'); };
             bar.appendChild(btnCopy);
             bar.appendChild(btnRegen);
             bar.appendChild(btnUp);
@@ -2910,43 +2893,35 @@ async def serve_chatbot_ui():
             return bar;
         }
 
-        // ================= SENDING & STREAMING =================
+        // ================= KIRIM & STREAMING =================
         function sendSuggestion(text) {
             chatInput.value = text;
             autoResizeTextarea();
             handleSendClick();
         }
-
         function setStreamingState(streaming) {
             isStreaming = streaming;
             if (streaming) {
                 btnSend.disabled = false;
                 btnSend.classList.add('is-streaming');
-                btnSend.title = 'Stop Generating (Γûá)';
-                btnSend.innerHTML = '<i data-lucide="square" style="width:16px; height:16px;"></i>';
+                btnSend.title = 'Stop generating';
+                btnSend.innerHTML = '<i data-lucide="square" style="width:16px;height:16px;"></i>';
             } else {
                 btnSend.classList.remove('is-streaming');
-                btnSend.title = 'Kirim Pesan (Enter)';
-                btnSend.innerHTML = '<i data-lucide="arrow-up" style="width:19px; height:19px;"></i>';
+                btnSend.title = 'Kirim pesan (Enter)';
+                btnSend.innerHTML = '<i data-lucide="arrow-up" style="width:18px;height:18px;"></i>';
                 autoResizeTextarea();
             }
             refreshIcons();
         }
-
         async function handleSendClick() {
             if (isStreaming) {
-                // User wants to STOP generating
-                if (currentAbortController) {
-                    currentAbortController.abort();
-                }
+                if (currentAbortController) currentAbortController.abort();
                 setStreamingState(false);
                 return;
             }
-
             const query = chatInput.value.trim();
             if (!query) return;
-
-            // Ensure Session exists
             let current = getActiveSession();
             if (!current) {
                 const newId = 'sess_' + Date.now();
@@ -2961,65 +2936,64 @@ async def serve_chatbot_ui():
                 saveSessionsToStorage();
                 renderSessionsList();
             }
-
-            // Append User Message to Session State
-            current.messages.push({ role: 'user', content: query });
+            current.messages.push({ role: 'user', content: query, ts: Date.now() });
             saveSessionsToStorage();
-
-            // Clear Input
             chatInput.value = '';
             autoResizeTextarea();
-
-            // Switch to Chat View
             zeroState.style.display = 'none';
             messagesFeed.style.display = 'flex';
+            renderMessageBubble('user', query, Date.now());
 
-            // Render User Bubble
-            renderMessageBubble('user', query);
-            chatScrollArea.scrollTop = chatScrollArea.scrollHeight;
-
-            // Create Placeholder for Assistant with Shimmer Indicator
             const turnRow = document.createElement('div');
             turnRow.className = 'turn-row assistant';
-
-            const avatarBox = document.createElement('div');
-            avatarBox.className = 'avatar-box';
-            avatarBox.innerHTML = '<i data-lucide="sparkles" style="width:16px; height:16px;"></i>';
-
-            const messageBody = document.createElement('div');
-            messageBody.className = 'message-body';
-
-            const thinkingBadge = document.createElement('div');
-            thinkingBadge.className = 'thinking-indicator';
-            thinkingBadge.innerHTML = `
-                <div class="dot-flashing"><span></span><span></span><span></span></div>
-                <span>S.O.N.A.R (${currentSelectedModel}) sedang memproses konteks...</span>
-            `;
-            messageBody.appendChild(thinkingBadge);
-
-            const assistantContent = document.createElement('div');
-            assistantContent.className = 'assistant-content';
-            assistantContent.style.display = 'none';
-            messageBody.appendChild(assistantContent);
-
-            turnRow.appendChild(avatarBox);
-            turnRow.appendChild(messageBody);
+            const avatar = document.createElement('div');
+            avatar.className = 'avatar-box';
+            avatar.innerHTML = '<i data-lucide="sparkles" style="width:15px;height:15px;"></i>';
+            const body = document.createElement('div');
+            body.className = 'message-body';
+            const thinking = document.createElement('div');
+            thinking.className = 'thinking';
+            thinking.innerHTML = `<span class="dot-flashing"><span></span><span></span><span></span></span><span>S.O.N.A.R (${escapeHtml(currentSelectedModel)}) ${useRag ? 'sedang memproses konteks dokumen...' : 'menjawab tanpa RAG...'}</span>`;
+            body.appendChild(thinking);
+            const card = document.createElement('div');
+            card.className = 'assistant-card';
+            card.style.display = 'none';
+            const contentEl = document.createElement('div');
+            contentEl.className = 'assistant-content';
+            card.appendChild(contentEl);
+            body.appendChild(card);
+            turnRow.appendChild(avatar);
+            turnRow.appendChild(body);
             messagesFeed.appendChild(turnRow);
             refreshIcons();
             chatScrollArea.scrollTop = chatScrollArea.scrollHeight;
 
-            // Prepare SSE Stream
             setStreamingState(true);
             currentAbortController = new AbortController();
-            let accumulatedText = '';
-
+            let accumulated = '';
+            const finishAssistant = (finalText) => {
+                thinking.remove();
+                card.style.display = 'block';
+                card.classList.toggle('refusal', isRefusal(finalText));
+                let prefix = '';
+                if (isRefusal(finalText)) {
+                    prefix = '<div class="refusal-label"><i data-lucide="alert-triangle" style="width:14px;height:14px;"></i> Di luar konteks dokumen</div>';
+                }
+                card.innerHTML = prefix;
+                const el = document.createElement('div');
+                el.className = 'assistant-content';
+                el.innerHTML = renderAssistantHtml(finalText);
+                card.appendChild(el);
+                body.appendChild(createMessageActionBar(finalText));
+                const timeEl = document.createElement('div');
+                timeEl.className = 'msg-time';
+                timeEl.textContent = formatTime(Date.now());
+                body.appendChild(timeEl);
+                refreshIcons();
+                chatScrollArea.scrollTop = chatScrollArea.scrollHeight;
+            };
             try {
-                // Prepare conversation history (exclude system)
-                const historyPayload = current.messages.slice(0, -1).map(m => ({
-                    role: m.role,
-                    content: m.content
-                }));
-
+                const historyPayload = current.messages.slice(0, -1).map(m => ({ role: m.role, content: m.content }));
                 const response = await fetch('/api/chat/stream', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
@@ -3027,70 +3001,62 @@ async def serve_chatbot_ui():
                         message: query,
                         history: historyPayload,
                         temperature: 0.2,
-                        model: currentSelectedModel
+                        model: currentSelectedModel,
+                        use_rag: useRag
                     }),
                     signal: currentAbortController.signal
                 });
-
                 if (!response.ok) {
-                    throw new Error(`Server status ${response.status}`);
+                    let detail = 'Server status ' + response.status;
+                    try {
+                        const errBody = await response.json();
+                        if (errBody && errBody.detail) detail = errBody.detail;
+                    } catch (e) {}
+                    throw new Error(detail);
                 }
-
-                // Remove thinking indicator upon first stream
-                thinkingBadge.remove();
-                assistantContent.style.display = 'block';
-
                 const reader = response.body.getReader();
                 const decoder = new TextDecoder('utf-8');
-
+                let buffer = '';
                 while (true) {
                     const { done, value } = await reader.read();
                     if (done) break;
-
-                    const chunkStr = decoder.decode(value);
-                    const lines = chunkStr.split('\\n');
+                    buffer += decoder.decode(value, { stream: true });
+                    const lines = buffer.split('\n');
+                    buffer = lines.pop();
                     for (const line of lines) {
-                        if (line.startsWith('data: ')) {
-                            const dataJson = line.substring(6).trim();
-                            if (!dataJson) continue;
-                            try {
-                                const parsed = JSON.parse(dataJson);
-                                if (parsed.content) {
-                                    accumulatedText += parsed.content;
-                                    assistantContent.innerHTML = formatMarkdownWithCodeCopy(accumulatedText);
-                                    chatScrollArea.scrollTop = chatScrollArea.scrollHeight;
-                                }
-                            } catch (err) {}
+                        if (!line.startsWith('data: ')) continue;
+                        const dataJson = line.substring(6).trim();
+                        if (!dataJson) continue;
+                        let parsed;
+                        try { parsed = JSON.parse(dataJson); } catch (e) { continue; }
+                        if (parsed.error) throw new Error(parsed.error);
+                        if (parsed.content) {
+                            accumulated += parsed.content;
+                            thinking.remove();
+                            card.style.display = 'block';
+                            contentEl.innerHTML = renderAssistantHtml(accumulated);
+                            refreshIcons();
+                            chatScrollArea.scrollTop = chatScrollArea.scrollHeight;
                         }
                     }
                 }
-
-                // Streaming finished cleanly
-                current.messages.push({ role: 'assistant', content: accumulatedText });
+                current.messages.push({ role: 'assistant', content: accumulated, ts: Date.now() });
                 saveSessionsToStorage();
-
-                // Append Action Bar
-                const actionBar = createMessageActionBar(accumulatedText, assistantContent);
-                messageBody.appendChild(actionBar);
-                refreshIcons();
-
+                finishAssistant(accumulated);
             } catch (err) {
                 if (err.name === 'AbortError') {
-                    // Stopped by user
-                    thinkingBadge.remove();
-                    assistantContent.style.display = 'block';
-                    if (accumulatedText) {
-                        current.messages.push({ role: 'assistant', content: accumulatedText + '\\n\\n*(Respons dihentikan oleh pengguna)*' });
-                        assistantContent.innerHTML = formatMarkdownWithCodeCopy(accumulatedText + '\\n\\n*(Respons dihentikan oleh pengguna)*');
+                    if (accumulated) {
+                        const finalText = accumulated + '\n\n*(Respons dihentikan oleh pengguna)*';
+                        current.messages.push({ role: 'assistant', content: finalText, ts: Date.now() });
                         saveSessionsToStorage();
-                        const actionBar = createMessageActionBar(accumulatedText, assistantContent);
-                        messageBody.appendChild(actionBar);
-                        refreshIcons();
+                        finishAssistant(finalText);
+                    } else {
+                        turnRow.remove();
                     }
                 } else {
-                    thinkingBadge.remove();
-                    assistantContent.style.display = 'block';
-                    assistantContent.innerHTML = `<span style="color:#f87171;">ΓÜá∩╕Å Gagal mendapatkan jawaban: ${err.message}. Pastikan backend FastAPI & Ollama aktif.</span>`;
+                    thinking.remove();
+                    card.style.display = 'block';
+                    contentEl.innerHTML = `<span style="color:#f87171;">Gagal mendapatkan jawaban: ${escapeHtml(err.message)}. Pastikan backend FastAPI dan Ollama aktif.</span>`;
                 }
             } finally {
                 setStreamingState(false);
@@ -3098,7 +3064,142 @@ async def serve_chatbot_ui():
             }
         }
 
-        // ================= HEALTH CHECK =================
+        // ================= KNOWLEDGE BASE =================
+        function focusKnowledgeBase() {
+            const panel = document.getElementById('kb-panel');
+            panel.classList.toggle('open');
+            panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
+        function formatSize(bytes) {
+            if (bytes == null) return '';
+            if (bytes < 1024) return bytes + ' B';
+            if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1).replace('.', ',') + ' KB';
+            return (bytes / (1024 * 1024)).toFixed(1).replace('.', ',') + ' MB';
+        }
+        function formatDate(iso) {
+            if (!iso) return '';
+            const d = new Date(iso);
+            if (isNaN(d)) return '';
+            return d.toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' });
+        }
+        function docIconClass(name) {
+            const ext = (name.split('.').pop() || '').toLowerCase();
+            if (ext === 'pdf') return 'orange';
+            if (ext === 'md') return 'blue';
+            return 'mint';
+        }
+        async function loadDocuments() {
+            const list = document.getElementById('doc-list');
+            try {
+                const res = await fetch('/api/documents');
+                if (!res.ok) throw new Error('Server status ' + res.status);
+                const data = await res.json();
+                document.getElementById('kb-chunk-count').textContent = data.knowledge_base_chunks;
+                document.getElementById('kb-comment-count').textContent = data.comment_documents.toLocaleString('id-ID');
+                if (!data.documents || data.documents.length === 0) {
+                    list.innerHTML = '<div class="kb-empty">Belum ada dokumen. Unggah SOP pertamamu di atas.</div>';
+                    return;
+                }
+                list.innerHTML = '';
+                data.documents.forEach(doc => {
+                    const card = document.createElement('div');
+                    card.className = 'doc-card';
+                    const metaParts = [];
+                    if (doc.added_at) metaParts.push(formatDate(doc.added_at));
+                    if (doc.size_bytes != null) metaParts.push(formatSize(doc.size_bytes));
+                    if (!doc.file_present) metaParts.push('file tidak ada di folder');
+                    card.innerHTML = `
+                        <div class="doc-main">
+                            <span class="doc-icon ${docIconClass(doc.name)}"><i data-lucide="file-text" style="width:17px;height:17px;"></i></span>
+                            <div class="doc-text">
+                                <div class="doc-name-row"><span class="doc-name" title="${escapeHtml(doc.name)}">${escapeHtml(doc.name)}</span>${doc.is_core ? '<span class="badge badge-core">SOP Inti</span>' : ''}</div>
+                                <div class="doc-meta" title="${escapeHtml(metaParts.join(' • '))}">${escapeHtml(metaParts.join(' • '))}</div>
+                            </div>
+                        </div>
+                        <span class="badge badge-indexed"><i data-lucide="check-circle-2" style="width:12px;height:12px;"></i>Terindeks</span>
+                        <span class="doc-chunks">${doc.chunk_count}<small>chunk</small></span>
+                    `;
+                    const del = document.createElement('button');
+                    del.className = 'btn-delete';
+                    del.innerHTML = '<i data-lucide="trash-2" style="width:15px;height:15px;"></i>';
+                    if (doc.is_core) {
+                        del.disabled = true;
+                        del.title = 'SOP inti tidak bisa dihapus';
+                    } else {
+                        del.title = 'Hapus dokumen ini dari knowledge base';
+                        del.onclick = () => deleteDocument(doc);
+                    }
+                    card.appendChild(del);
+                    list.appendChild(card);
+                });
+                refreshIcons();
+            } catch (err) {
+                list.innerHTML = `<div class="kb-empty">Gagal memuat daftar dokumen: ${escapeHtml(err.message)}</div>`;
+            }
+        }
+        async function deleteDocument(doc) {
+            const ok = confirm(`Hapus "${doc.name}" dari knowledge base?\n\n${doc.chunk_count} chunk akan dihapus dari index dan file-nya dihapus dari folder knowledge-base. Chat tidak akan bisa lagi menjawab dari dokumen ini.`);
+            if (!ok) return;
+            showKbStatus('loading', `Menghapus ${doc.name}...`);
+            try {
+                const res = await fetch('/api/documents/' + encodeURIComponent(doc.name), { method: 'DELETE' });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) throw new Error(data.detail || ('Server status ' + res.status));
+                showKbStatus('success', `${data.name} terhapus: ${data.chunks_deleted} chunk dihapus dari index${data.file_removed ? ' dan file dihapus dari folder' : ''}. Total chunk sekarang ${data.knowledge_base_chunks}.`);
+                loadDocuments();
+            } catch (err) {
+                showKbStatus('error', 'Gagal menghapus dokumen: ' + err.message);
+            }
+        }
+        function showKbStatus(kind, message) {
+            const el = document.getElementById('kb-status');
+            el.className = 'kb-status ' + kind;
+            el.textContent = message;
+            el.hidden = false;
+        }
+        async function uploadKbFile(file) {
+            if (!file) return;
+            const meta = document.getElementById('kb-file-meta');
+            meta.textContent = file.name + ' (' + formatSize(file.size) + ')';
+            meta.hidden = false;
+            showKbStatus('loading', `Mengunggah dan mengindeks ${file.name}... proses embedding bisa makan waktu, tunggu sebentar.`);
+            const form = new FormData();
+            form.append('file', file);
+            try {
+                const res = await fetch('/api/upload', { method: 'POST', body: form });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) throw new Error(data.detail || ('Server status ' + res.status));
+                let msg = `${data.filename} masuk index ${data.index_name}: ${data.chunks_ingested} chunk terindeks (total index ${data.index_count_before} → ${data.index_count_after}).`;
+                if (data.failed_rows && data.failed_rows.length > 0) {
+                    msg += ` ${data.failed_rows.length} baris CSV gagal diproses, periksa format tanggalnya (YYYY-MM-DD).`;
+                    showKbStatus('warning', msg);
+                } else {
+                    showKbStatus('success', msg);
+                }
+                loadDocuments();
+            } catch (err) {
+                showKbStatus('error', 'Upload gagal: ' + err.message);
+            } finally {
+                document.getElementById('kb-file-input').value = '';
+            }
+        }
+        const kbFileInput = document.getElementById('kb-file-input');
+        const dropzone = document.getElementById('dropzone');
+        kbFileInput.addEventListener('change', () => uploadKbFile(kbFileInput.files[0]));
+        ['dragenter', 'dragover'].forEach(ev => dropzone.addEventListener(ev, (e) => {
+            e.preventDefault();
+            dropzone.classList.add('dragover');
+        }));
+        ['dragleave', 'drop'].forEach(ev => dropzone.addEventListener(ev, (e) => {
+            e.preventDefault();
+            dropzone.classList.remove('dragover');
+        }));
+        dropzone.addEventListener('drop', (e) => {
+            const file = e.dataTransfer.files && e.dataTransfer.files[0];
+            if (file) uploadKbFile(file);
+        });
+
+        // ================= HEALTH =================
         async function checkBackendHealth() {
             const dot = document.getElementById('ollama-dot');
             const text = document.getElementById('ollama-text');
@@ -3106,24 +3207,44 @@ async def serve_chatbot_ui():
             try {
                 const res = await fetch('/health');
                 const data = await res.json();
+                const osDot = document.getElementById('opensearch-dot');
+                const osState = document.getElementById('opensearch-state');
+                if ((data.opensearch_status || '').startsWith('connected')) {
+                    osDot.className = 'status-dot online';
+                    osState.textContent = data.opensearch_status.replace('connected ', '');
+                } else {
+                    osDot.className = 'status-dot offline';
+                    osState.textContent = 'terputus';
+                }
+                const gemDot = document.getElementById('gemini-dot');
+                const gemState = document.getElementById('gemini-state');
+                if (data.gemini_configured) {
+                    gemDot.className = 'status-dot online';
+                    gemState.textContent = data.gemini_model || 'siap';
+                } else {
+                    gemDot.className = 'status-dot offline';
+                    gemState.textContent = 'key belum diatur';
+                }
                 if (data.ollama_status === 'connected') {
                     dot.className = 'status-dot online';
                     text.textContent = 'Ollama Terhubung';
-
-                    // Populate model options from backend if available
                     if (data.chat_models && data.chat_models.length > 0) {
                         const currentVal = currentSelectedModel;
                         selector.innerHTML = '';
                         data.chat_models.forEach(m => {
                             const opt = document.createElement('option');
                             opt.value = m;
-                            let label = m;
-                            if (m.includes('llama3.2')) label = 'Meta Llama 3.2 (3B)';
-                            else if (m.includes('qwen2.5')) label = 'Qwen 2.5 (3B)';
-                            opt.textContent = label;
+                            opt.textContent = m.includes('llama3.2') ? 'Meta Llama 3.2 (3B)'
+                                : m.includes('qwen2.5') ? 'Qwen 2.5 (3B)' : m;
                             selector.appendChild(opt);
                         });
-                        if (data.chat_models.includes(currentVal)) {
+                        const geminiModel = data.gemini_model || 'gemini-3.5-flash-lite';
+                        const gopt = document.createElement('option');
+                        gopt.value = geminiModel;
+                        gopt.textContent = data.gemini_configured ? 'Gemini Flash (gratis)' : 'Gemini Flash (API key belum diatur)';
+                        selector.appendChild(gopt);
+                        const allVals = [...data.chat_models, geminiModel];
+                        if (allVals.includes(currentVal)) {
                             selector.value = currentVal;
                         } else {
                             currentSelectedModel = data.chat_models[0];
@@ -3141,18 +3262,37 @@ async def serve_chatbot_ui():
             updateModelBadges();
         }
 
-        // Initialize App
-        loadSessionsFromStorage();
-        if (sessions.length > 0) {
-            activeSessionId = sessions[0].id;
+        // ================= INPUT =================
+        function autoResizeTextarea() {
+            chatInput.style.height = 'auto';
+            chatInput.style.height = Math.min(chatInput.scrollHeight, 170) + 'px';
+            btnSend.disabled = !chatInput.value.trim() && !isStreaming;
         }
+        chatInput.addEventListener('input', autoResizeTextarea);
+        chatInput.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                if (!btnSend.disabled) handleSendClick();
+            }
+        });
+        window.addEventListener('keydown', (e) => {
+            if ((e.ctrlKey || e.metaKey) && e.key === 'k') {
+                e.preventDefault();
+                chatInput.focus();
+            }
+        });
+
+        // ================= INIT =================
+        loadSessionsFromStorage();
+        if (sessions.length > 0) activeSessionId = sessions[0].id;
         renderSessionsList();
         renderActiveSessionMessages();
         checkBackendHealth();
+        loadDocuments();
+        updateRagToggle();
         autoResizeTextarea();
         refreshIcons();
     </script>
 </body>
 </html>
 """
-    return HTMLResponse(content=html_content)
