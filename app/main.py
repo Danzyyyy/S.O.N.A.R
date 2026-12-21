@@ -20,7 +20,12 @@ from app.preprocessing import load_slang_dict, normalize_comment
 from psycopg.rows import dict_row
 
 from app.db import get_connection, get_write_connection
-from app.agent import DEFAULT_MAX_TOOL_ROUNDS, SYSTEM_PROMPT_AGENT, build_agent
+from app.agent import (
+    DEFAULT_MAX_TOOL_ROUNDS,
+    SYSTEM_PROMPT_AGENT,
+    AgentProviderError,
+    build_agent,
+)
 
 logger = logging.getLogger(__name__)
 # Fase 2a: log rute router harus terlihat di docker logs (root logger
@@ -317,10 +322,12 @@ class AgentChatRequest(BaseModel):
 class AgentChatResponse(BaseModel):
     response: str
     model: str
+    provider: str = "ollama"
     done: bool = True
     called_tools: List[str] = Field(default_factory=list)
     tool_rounds: int = 0
     force_answer_used: bool = False
+    deterministic_refusal: bool = False
     tool_events: List[dict] = Field(default_factory=list)
 
 
@@ -647,6 +654,58 @@ def _gate_passes(query: str, docs: List[dict]) -> bool:
            for d in docs):
         return True
     return _has_lexical_anchor(query, docs)
+
+
+def _evaluate_relevance_gate(query: str, docs: List[dict]) -> dict:
+    """Evaluasi gerbang relevansi yang sama dengan prepare_chat_grounding.
+
+    Dipakai tool agent M24 supaya chunk yang diteruskan ke model agent
+    memenuhi ambang rerank + jangkar leksikal yang persis sama dengan
+    pipeline chat. Mengembalikan chunk terpilih hanya bila gerbang
+    lolos; selain itu selected_docs kosong dan pemanggil wajib menolak
+    deterministik tanpa generation tambahan.
+    """
+    if not docs:
+        return {
+            "gate_passed": False,
+            "reason": "retrieval_empty",
+            "top_rerank_score": None,
+            "selected_docs": [],
+        }
+    has_rerank = any(d.get("rerank_score") is not None for d in docs)
+    if has_rerank:
+        relevant = [
+            d for d in docs
+            if float(d.get("rerank_score") or 0.0) >= RAG_CONTEXT_MIN_RERANK
+        ]
+    else:
+        relevant = list(docs)
+    sop_relevant = [d for d in relevant if d.get("kind") == "sop"]
+    comment_relevant = [d for d in relevant if d.get("kind") == "comment"]
+    comment_intent = bool(_COMMENT_INTENT_RE.search((query or "").lower()))
+    top_rerank = max(
+        (float(d["rerank_score"]) for d in docs
+         if d.get("rerank_score") is not None),
+        default=None,
+    )
+    if sop_relevant and _gate_passes(query, sop_relevant):
+        selected = sop_relevant + comment_relevant
+        passed, reason = True, "sop_relevant"
+    elif comment_intent and comment_relevant and _gate_passes(
+        query, comment_relevant
+    ):
+        selected = comment_relevant
+        passed, reason = True, "comment_intent_relevant"
+    else:
+        selected, passed, reason = [], False, "gate_failed"
+    return {
+        "gate_passed": passed,
+        "reason": reason,
+        "top_rerank_score": (
+            round(top_rerank, 6) if top_rerank is not None else None
+        ),
+        "selected_docs": selected,
+    }
 
 
 _REFUSAL_START_MARKERS = (
@@ -1297,7 +1356,14 @@ def agent_chat_endpoint(payload: AgentChatRequest):
     Endpoint ini terpisah dari /api/chat dan /api/chat/stream supaya
     perilaku agent bisa dibandingkan berdampingan dengan jalur lama.
     Fungsi sync (bukan async) supaya FastAPI menjalankannya di threadpool;
-    graph berisi panggilan Ollama + reranking CPU yang blocking.
+    graph berisi panggilan model + reranking CPU yang blocking.
+
+    Model mengikuti pilihan yang sama dengan jalur chat: nama model
+    Ollama lokal, atau id Gemini untuk function calling via Gemini API.
+    Satu request = satu trace Langfuse ``sonar_agent`` dengan generation
+    per panggilan model dan span per eksekusi tool (checkpoint M24).
+    Hasil tool melewati gerbang relevansi jalur chat; gerbang gagal
+    berhenti sebagai penolakan deterministik tanpa generation tambahan.
     """
     if not payload.message and not payload.messages:
         raise HTTPException(status_code=400, detail="messages kosong")
@@ -1305,6 +1371,14 @@ def agent_chat_endpoint(payload: AgentChatRequest):
         raise HTTPException(status_code=400, detail="messages kosong")
 
     selected_model = payload.model or OLLAMA_MODEL
+    provider, model_id = _resolve_provider(selected_model)
+    user_query = payload.message or ""
+    if not user_query and payload.messages:
+        for item in reversed(payload.messages):
+            if item.role == "user" and item.content:
+                user_query = item.content
+                break
+
     messages = [{"role": "system", "content": SYSTEM_PROMPT_AGENT}]
     if payload.history:
         for item in payload.history:
@@ -1315,14 +1389,28 @@ def agent_chat_endpoint(payload: AgentChatRequest):
     elif payload.message:
         messages.append({"role": "user", "content": payload.message})
 
+    trace = _lf_trace("sonar_agent", user_query, {
+        "provider": provider,
+        "model": model_id,
+        "endpoint": "/api/agent/chat",
+        "module": 24,
+        "max_tool_rounds": DEFAULT_MAX_TOOL_ROUNDS,
+    })
+
     agent = build_agent(
         ollama_base_url=OLLAMA_BASE_URL,
-        model=selected_model,
+        model=model_id,
+        provider=provider,
+        gemini_base_url=GEMINI_BASE_URL,
+        gemini_api_key=GEMINI_API_KEY,
         retrieve_context=retrieve_relevant_context,
         format_context=_format_rag_context,
+        gate_evaluator=_evaluate_relevance_gate,
+        refusal_text=RAG_NO_CONTEXT_REPLY,
+        trace=trace,
         temperature=payload.temperature if payload.temperature is not None else 0.2,
-        max_tokens=CHAT_MAX_TOKENS,
-        timeout=CHAT_TIMEOUT,
+        max_tokens=256,
+        timeout=240.0,
         max_tool_rounds=DEFAULT_MAX_TOOL_ROUNDS,
     )
 
@@ -1333,18 +1421,28 @@ def agent_chat_endpoint(payload: AgentChatRequest):
                 "tool_rounds": 0,
                 "called_tools": [],
                 "tool_events": [],
+                "seen_tool_queries": [],
                 "force_answer_used": False,
+                "deterministic_refusal": False,
             },
             config={
                 "recursion_limit": max(10, DEFAULT_MAX_TOOL_ROUNDS * 3 + 5),
             },
         )
+    except AgentProviderError as e:
+        _lf_update(trace, output={"error": str(e)}, level="ERROR")
+        _lf_flush()
+        raise HTTPException(status_code=e.status_code, detail=str(e))
     except httpx.RequestError as e:
+        _lf_update(trace, output={"error": type(e).__name__}, level="ERROR")
+        _lf_flush()
         raise HTTPException(
             status_code=503,
             detail=f"Tidak dapat terhubung ke Ollama di {OLLAMA_BASE_URL}: {str(e)}",
         )
     except httpx.HTTPStatusError as e:
+        _lf_update(trace, output={"error": type(e).__name__}, level="ERROR")
+        _lf_flush()
         raise HTTPException(
             status_code=502,
             detail=f"Ollama API error: {e.response.text}",
@@ -1357,6 +1455,23 @@ def agent_chat_endpoint(payload: AgentChatRequest):
             reply = str(item.get("content") or "").strip()
             break
 
+    # Guard tolak-lalu-bocor + footer sumber, sama seperti jalur chat:
+    # jawaban agent sesudah tool yang diawali penolakan diganti utuh,
+    # dan label [source] ditambahkan deterministik bila model lupa.
+    tool_events = final_state.get("tool_events") or []
+    tool_context = "\n".join(
+        str(item.get("content") or "")
+        for item in final_messages
+        if item.get("role") == "tool"
+    )
+    deterministic = bool(final_state.get("deterministic_refusal"))
+    if reply and tool_events and not deterministic:
+        if _is_refusal_start(reply):
+            reply = RAG_NO_CONTEXT_REPLY
+            deterministic = True
+        else:
+            reply = _append_source_footer(reply, tool_context)
+
     done = bool(reply)
     if not reply:
         reply = (
@@ -1364,14 +1479,26 @@ def agent_chat_endpoint(payload: AgentChatRequest):
             "Silakan coba lagi atau gunakan jalur chat biasa."
         )
 
+    _lf_update(trace, output={
+        "reply": reply,
+        "called_tools": final_state.get("called_tools") or [],
+        "tool_rounds": int(final_state.get("tool_rounds") or 0),
+        "force_answer_used": bool(final_state.get("force_answer_used")),
+        "deterministic_refusal": deterministic,
+        "generation_called": not deterministic,
+    })
+    _lf_flush()
+
     return AgentChatResponse(
         response=reply,
-        model=selected_model,
+        model=model_id,
+        provider=provider,
         done=done,
         called_tools=final_state.get("called_tools") or [],
         tool_rounds=int(final_state.get("tool_rounds") or 0),
         force_answer_used=bool(final_state.get("force_answer_used")),
-        tool_events=final_state.get("tool_events") or [],
+        deterministic_refusal=deterministic,
+        tool_events=tool_events,
     )
 
 
@@ -2859,6 +2986,14 @@ _CHAT_UI_HTML = r"""<!DOCTYPE html>
                     </select>
                     <span class="model-select-arrow"><i data-lucide="chevron-down" style="width:14px;height:14px;"></i></span>
                 </div>
+                <label class="rag-toggle-wrapper" id="agent-toggle-wrapper" title="Mode Agent (LangGraph): model memutuskan sendiri kapan memanggil tool pencarian SOP. Mode Chat: pipeline RAG biasa.">
+                    <span>Agent</span>
+                    <span class="rag-toggle-switch">
+                        <input type="checkbox" id="agent-toggle" onchange="onAgentToggle(this.checked)">
+                        <span class="rag-toggle-slider"></span>
+                    </span>
+                    <span class="rag-toggle-state" id="agent-toggle-state">Mati</span>
+                </label>
                 <label class="rag-toggle-wrapper" id="rag-toggle-wrapper" title="RAG aktif: jawaban hanya dari dokumen/SOP. RAG mati: jawaban bebas dari pengetahuan model.">
                     <span>RAG</span>
                     <span class="rag-toggle-switch">
@@ -2934,6 +3069,7 @@ _CHAT_UI_HTML = r"""<!DOCTYPE html>
         let sessions = [];
         let currentSelectedModel = localStorage.getItem('sonar_selected_model') || '__OLLAMA_MODEL__';
         let useRag = localStorage.getItem('sonar_use_rag') !== 'false';
+        let agentMode = localStorage.getItem('sonar_agent_mode') === 'true';
 
         // Penolakan deterministik backend (gerbang relevansi gagal, tanpa
         // LLM). Dikenali dari awal teks persisnya supaya tampil sebagai
@@ -2969,9 +3105,30 @@ _CHAT_UI_HTML = r"""<!DOCTYPE html>
             if (wrapper) wrapper.classList.toggle('rag-off', !useRag);
             if (state) state.textContent = useRag ? 'Aktif' : 'Mati';
             if (indicator) indicator.classList.toggle('off', !useRag);
-            if (indicatorText) indicatorText.textContent = useRag
+            if (indicatorText && !agentMode) indicatorText.textContent = useRag
                 ? 'RAG Aktif — jawaban hanya dari dokumen'
                 : 'RAG Mati — jawaban bebas dari pengetahuan model';
+        }
+        function onAgentToggle(checked) {
+            agentMode = checked;
+            localStorage.setItem('sonar_agent_mode', checked ? 'true' : 'false');
+            updateAgentToggle();
+        }
+        function updateAgentToggle() {
+            const toggle = document.getElementById('agent-toggle');
+            const wrapper = document.getElementById('agent-toggle-wrapper');
+            const state = document.getElementById('agent-toggle-state');
+            const indicator = document.getElementById('rag-indicator');
+            const indicatorText = document.getElementById('rag-indicator-text');
+            if (toggle) toggle.checked = agentMode;
+            if (wrapper) wrapper.classList.toggle('rag-off', !agentMode);
+            if (state) state.textContent = agentMode ? 'Aktif' : 'Mati';
+            if (agentMode && indicatorText) {
+                indicatorText.textContent = 'Mode Agent — model memutuskan kapan mencari SOP';
+                if (indicator) indicator.classList.remove('off');
+            } else {
+                updateRagToggle();
+            }
         }
         function onModelChange(newModel) {
             currentSelectedModel = newModel;
@@ -3288,7 +3445,7 @@ _CHAT_UI_HTML = r"""<!DOCTYPE html>
             body.className = 'message-body';
             const thinking = document.createElement('div');
             thinking.className = 'thinking';
-            thinking.innerHTML = `<span class="dot-flashing"><span></span><span></span><span></span></span><span>S.O.N.A.R (${escapeHtml(currentSelectedModel)}) ${useRag ? 'sedang memproses konteks dokumen...' : 'menjawab tanpa RAG...'}</span>`;
+            thinking.innerHTML = `<span class="dot-flashing"><span></span><span></span><span></span></span><span>S.O.N.A.R (${escapeHtml(currentSelectedModel)}) ${agentMode ? 'mode Agent, memutuskan perlu tool atau tidak...' : (useRag ? 'sedang memproses konteks dokumen...' : 'menjawab tanpa RAG...')}</span>`;
             body.appendChild(thinking);
             const card = document.createElement('div');
             card.className = 'assistant-card';
@@ -3329,6 +3486,39 @@ _CHAT_UI_HTML = r"""<!DOCTYPE html>
             };
             try {
                 const historyPayload = current.messages.slice(0, -1).map(m => ({ role: m.role, content: m.content }));
+                if (agentMode) {
+                    const agentRes = await fetch('/api/agent/chat', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            message: query,
+                            history: historyPayload,
+                            temperature: 0.2,
+                            model: currentSelectedModel
+                        }),
+                        signal: currentAbortController.signal
+                    });
+                    if (!agentRes.ok) {
+                        let detail = 'Server status ' + agentRes.status;
+                        try {
+                            const errBody = await agentRes.json();
+                            if (errBody && errBody.detail) detail = errBody.detail;
+                        } catch (e) {}
+                        throw new Error(detail);
+                    }
+                    const agentData = await agentRes.json();
+                    accumulated = agentData.response || '';
+                    const toolsUsed = (agentData.called_tools || []).join(', ');
+                    if (toolsUsed) {
+                        accumulated += '\n\n*(Mode Agent — tool dipanggil: ' + toolsUsed + ', ' + (agentData.tool_rounds || 0) + ' putaran)*';
+                    } else {
+                        accumulated += '\n\n*(Mode Agent — dijawab langsung tanpa tool)*';
+                    }
+                    current.messages.push({ role: 'assistant', content: accumulated, ts: Date.now() });
+                    saveSessionsToStorage();
+                    finishAssistant(accumulated);
+                    return;
+                }
                 const response = await fetch('/api/chat/stream', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
@@ -3625,6 +3815,7 @@ _CHAT_UI_HTML = r"""<!DOCTYPE html>
         checkBackendHealth();
         loadDocuments();
         updateRagToggle();
+        updateAgentToggle();
         autoResizeTextarea();
         refreshIcons();
     </script>
