@@ -25,10 +25,11 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
 
-    <!-- Existing Project CDN Libraries: Marked.js, Highlight.js, Lucide Icons -->
-    <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+    <!-- Pinned Project CDN Libraries: Marked.js, DOMPurify, Highlight.js, Lucide Icons -->
+    <script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/dompurify@3.2.4/dist/purify.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
-    <script src="https://unpkg.com/lucide@latest"></script>
+    <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
 
     <style>
         /* ==========================================================
@@ -2657,6 +2658,459 @@
                 height: 36px;
             }
         }
+
+        /* ==========================================================
+           PORTED FEATURES: RAG/AGENT TOGGLES, CITATIONS, REFUSAL, KB
+           ========================================================== */
+        .sidebar-ext-links {
+            display: flex;
+            flex-direction: column;
+            gap: 2px;
+            margin-top: 6px;
+            padding-top: 6px;
+            border-top: 1px solid var(--border-subtle);
+        }
+        .sidebar-ext-link {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            padding: 7px 10px;
+            border-radius: 10px;
+            font-size: 12.5px;
+            font-weight: 500;
+            color: var(--text-secondary);
+            text-decoration: none;
+            transition: background 0.15s ease, color 0.15s ease;
+        }
+        .sidebar-ext-link:hover {
+            background: var(--surface-hover);
+            color: var(--text-primary);
+        }
+        .sidebar-ext-link-left {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            min-width: 0;
+        }
+        .sidebar-status-stack {
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+            margin-top: 6px;
+        }
+        .sidebar-status-stack .sidebar-status-strip {
+            margin-top: 0;
+        }
+
+        /* Mode Toggles (RAG & Agent) in Chat Subbar */
+        .mode-toggle-pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            height: 30px;
+            padding: 0 10px;
+            border-radius: 999px;
+            border: 1px solid var(--border);
+            background: var(--surface);
+            color: var(--text-primary);
+            font-size: 12px;
+            font-weight: 500;
+            cursor: pointer;
+            user-select: none;
+            transition: border-color 0.15s ease, background 0.15s ease, opacity 0.15s ease;
+        }
+        .mode-toggle-pill:hover {
+            border-color: var(--accent);
+        }
+        .mode-toggle-pill.rag-off {
+            color: var(--text-muted);
+            background: var(--surface-muted);
+        }
+        .mode-toggle-switch {
+            position: relative;
+            display: inline-block;
+            width: 28px;
+            height: 16px;
+            flex-shrink: 0;
+        }
+        .mode-toggle-switch input {
+            opacity: 0;
+            width: 0;
+            height: 0;
+            position: absolute;
+        }
+        .mode-toggle-slider {
+            position: absolute;
+            inset: 0;
+            border-radius: 999px;
+            background: var(--border);
+            transition: background 0.18s ease;
+        }
+        .mode-toggle-slider::before {
+            content: '';
+            position: absolute;
+            width: 12px;
+            height: 12px;
+            left: 2px;
+            top: 2px;
+            border-radius: 50%;
+            background: #FFFFFF;
+            box-shadow: 0 1px 2px rgba(0,0,0,0.25);
+            transition: transform 0.18s ease;
+        }
+        .mode-toggle-switch input:checked + .mode-toggle-slider {
+            background: var(--accent);
+        }
+        .mode-toggle-switch input:checked + .mode-toggle-slider::before {
+            transform: translateX(12px);
+        }
+        .mode-toggle-state {
+            font-size: 11px;
+            font-weight: 600;
+            min-width: 28px;
+        }
+        .chat-mode-indicator {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            font-size: 11.5px;
+            color: var(--text-secondary);
+            padding: 3px 9px;
+            border-radius: 999px;
+            background: var(--surface-muted);
+            border: 1px solid var(--border-subtle);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            max-width: 280px;
+        }
+        .chat-mode-indicator .rag-dot {
+            width: 7px;
+            height: 7px;
+            border-radius: 50%;
+            background: #22C55E;
+            flex-shrink: 0;
+        }
+        .chat-mode-indicator.off .rag-dot {
+            background: #F59E0B;
+        }
+
+        /* Citations & Refusal Banner */
+        .citations {
+            margin-top: 12px;
+            padding-top: 10px;
+            border-top: 1px solid var(--border-subtle);
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+        }
+        .citations-label {
+            font-size: 11px;
+            font-weight: 600;
+            text-transform: uppercase;
+            letter-spacing: 0.04em;
+            color: var(--text-muted);
+        }
+        .citation-chips {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+        }
+        .citation-chip {
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+            padding: 3px 9px;
+            border-radius: 999px;
+            font-size: 11.5px;
+            font-weight: 500;
+            background: var(--surface-muted);
+            border: 1px solid var(--border);
+            color: var(--text-secondary);
+            max-width: 100%;
+        }
+        .assistant-bubble.refusal {
+            border-color: rgba(245, 158, 11, 0.45);
+            background: rgba(245, 158, 11, 0.06);
+        }
+        .refusal-label {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            font-size: 12px;
+            font-weight: 600;
+            color: #D97706;
+            margin-bottom: 6px;
+        }
+        .dark .refusal-label {
+            color: #FBBF24;
+        }
+
+        /* Knowledge Base Section on Dashboard */
+        .kb-section {
+            display: flex;
+            flex-direction: column;
+            gap: 14px;
+        }
+        .kb-stats-pills {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            flex-wrap: wrap;
+        }
+        .kb-stat-pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+            padding: 4px 10px;
+            border-radius: 999px;
+            font-size: 12px;
+            color: var(--text-secondary);
+            background: var(--surface-muted);
+            border: 1px solid var(--border-subtle);
+        }
+        .kb-stat-pill strong {
+            color: var(--text-primary);
+        }
+        .kb-dropzone {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 14px;
+            padding: 14px 18px;
+            border-radius: 14px;
+            border: 1.5px dashed var(--border);
+            background: var(--surface-muted);
+            cursor: pointer;
+            transition: border-color 0.18s ease, background 0.18s ease;
+        }
+        .kb-dropzone:hover,
+        .kb-dropzone.dragover {
+            border-color: var(--accent);
+            background: var(--surface-hover);
+        }
+        .kb-dropzone-left {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            min-width: 0;
+        }
+        .kb-dropzone-icon {
+            width: 38px;
+            height: 38px;
+            border-radius: 11px;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            background: rgba(91, 124, 250, 0.12);
+            color: var(--accent);
+            flex-shrink: 0;
+        }
+        .kb-dropzone-title {
+            font-size: 13.5px;
+            font-weight: 600;
+            color: var(--text-primary);
+        }
+        .kb-dropzone-hint {
+            font-size: 12px;
+            color: var(--text-muted);
+            margin-top: 2px;
+        }
+        .kb-status {
+            padding: 9px 13px;
+            border-radius: 10px;
+            font-size: 12.5px;
+            line-height: 1.45;
+            border: 1px solid var(--border);
+            background: var(--surface-muted);
+            color: var(--text-primary);
+        }
+        .kb-status.loading {
+            border-color: rgba(91, 124, 250, 0.4);
+            background: rgba(91, 124, 250, 0.08);
+        }
+        .kb-status.success {
+            border-color: rgba(34, 197, 94, 0.4);
+            background: rgba(34, 197, 94, 0.09);
+            color: #15803D;
+        }
+        .dark .kb-status.success {
+            color: #4ADE80;
+        }
+        .kb-status.warning {
+            border-color: rgba(245, 158, 11, 0.45);
+            background: rgba(245, 158, 11, 0.1);
+            color: #B45309;
+        }
+        .dark .kb-status.warning {
+            color: #FBBF24;
+        }
+        .kb-status.error {
+            border-color: rgba(239, 68, 68, 0.45);
+            background: rgba(239, 68, 68, 0.09);
+            color: #DC2626;
+        }
+        .dark .kb-status.error {
+            color: #F87171;
+        }
+        .kb-doc-list {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+        .kb-doc-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            padding: 10px 14px;
+            border-radius: 12px;
+            border: 1px solid var(--border-subtle);
+            background: var(--surface);
+            transition: border-color 0.15s ease, background 0.15s ease;
+        }
+        .kb-doc-row:hover {
+            border-color: var(--border);
+            background: var(--surface-hover);
+        }
+        .kb-doc-main {
+            display: flex;
+            align-items: center;
+            gap: 11px;
+            min-width: 0;
+            flex: 1;
+        }
+        .kb-doc-icon {
+            width: 34px;
+            height: 34px;
+            border-radius: 9px;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            flex-shrink: 0;
+            background: rgba(91, 124, 250, 0.12);
+            color: var(--accent);
+        }
+        .kb-doc-icon.orange {
+            background: rgba(249, 115, 22, 0.14);
+            color: #EA580C;
+        }
+        .kb-doc-icon.mint {
+            background: rgba(16, 185, 129, 0.14);
+            color: #059669;
+        }
+        .kb-doc-info {
+            min-width: 0;
+            flex: 1;
+        }
+        .kb-doc-name-row {
+            display: flex;
+            align-items: center;
+            gap: 7px;
+            flex-wrap: wrap;
+        }
+        .kb-doc-name {
+            font-size: 13.5px;
+            font-weight: 600;
+            color: var(--text-primary);
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+        .kb-doc-meta {
+            font-size: 11.5px;
+            color: var(--text-muted);
+            margin-top: 2px;
+        }
+        .kb-doc-right {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            flex-shrink: 0;
+        }
+        .kb-badge {
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            padding: 2px 8px;
+            border-radius: 999px;
+            font-size: 11px;
+            font-weight: 600;
+        }
+        .kb-badge-core {
+            background: rgba(91, 124, 250, 0.14);
+            color: var(--accent);
+        }
+        .kb-badge-indexed {
+            background: rgba(34, 197, 94, 0.13);
+            color: #16A34A;
+        }
+        .dark .kb-badge-indexed {
+            color: #4ADE80;
+        }
+        .kb-chunk-pill {
+            font-size: 12px;
+            font-weight: 600;
+            color: var(--text-secondary);
+            min-width: 62px;
+            text-align: right;
+        }
+        .kb-del-btn {
+            width: 30px;
+            height: 30px;
+            border-radius: 8px;
+            border: 1px solid transparent;
+            background: transparent;
+            color: var(--text-muted);
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            cursor: pointer;
+            transition: background 0.15s ease, color 0.15s ease;
+        }
+        .kb-del-btn:hover:not(:disabled) {
+            background: rgba(239, 68, 68, 0.12);
+            color: var(--danger);
+        }
+        .kb-del-btn:disabled {
+            opacity: 0.35;
+            cursor: not-allowed;
+        }
+        .kb-empty {
+            text-align: center;
+            padding: 18px;
+            font-size: 13px;
+            color: var(--text-muted);
+        }
+        .session-folder-badge {
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            padding: 2px 7px;
+            border-radius: 999px;
+            font-size: 10.5px;
+            font-weight: 600;
+            background: rgba(91, 124, 250, 0.12);
+            color: var(--accent);
+        }
+        @media (max-width: 768px) {
+            .kb-dropzone {
+                flex-direction: column;
+                align-items: flex-start;
+            }
+            .kb-doc-row {
+                flex-direction: column;
+                align-items: flex-start;
+            }
+            .kb-doc-right {
+                width: 100%;
+                justify-content: space-between;
+            }
+            .chat-mode-indicator {
+                display: none;
+            }
+        }
     </style>
 </head>
 <body>
@@ -2711,6 +3165,12 @@
             </div>
 
             <div class="rail-bottom-group">
+                <a class="rail-btn" href="/data-operasional" title="Data Operasional" aria-label="Data Operasional">
+                    <i data-lucide="database" style="width:18px; height:18px;"></i>
+                </a>
+                <a class="rail-btn" href="http://localhost:5601" target="_blank" rel="noopener" title="OpenSearch Dashboards" aria-label="OpenSearch Dashboards">
+                    <i data-lucide="layout-dashboard" style="width:18px; height:18px;"></i>
+                </a>
                 <a class="rail-btn" href="/docs" target="_blank" rel="noopener" title="API Documentation (Swagger)" aria-label="API Documentation">
                     <i data-lucide="life-buoy" style="width:18px; height:18px;"></i>
                 </a>
@@ -2738,6 +3198,14 @@
                     <div class="dropdown-label">AI Model</div>
                     <div id="workspace-model-list"></div>
                     <div style="height:1px; background:var(--border-subtle); margin:5px 4px;"></div>
+                    <a href="/data-operasional" class="dropdown-item" style="text-decoration:none;">
+                        <span>Data Operasional</span>
+                        <i data-lucide="database" style="width:13px; height:13px; color:var(--text-muted);"></i>
+                    </a>
+                    <a href="http://localhost:5601" target="_blank" rel="noopener" class="dropdown-item" style="text-decoration:none;">
+                        <span>OpenSearch Dashboards</span>
+                        <i data-lucide="external-link" style="width:13px; height:13px; color:var(--text-muted);"></i>
+                    </a>
                     <a href="/docs" target="_blank" rel="noopener" class="dropdown-item" style="text-decoration:none;">
                         <span>Swagger API Docs</span>
                         <i data-lucide="external-link" style="width:13px; height:13px; color:var(--text-muted);"></i>
@@ -2821,13 +3289,40 @@
                     </span>
                 </button>
 
-                <!-- Live Ollama Status Pill (Preserves existing health monitoring) -->
-                <div class="sidebar-status-strip" onclick="openStatusModal()" style="cursor:pointer;" title="Klik untuk melihat status koneksi layanan">
-                    <span class="status-indicator">
-                        <span class="status-dot" id="ollama-dot"></span>
-                        <span id="ollama-text" style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">Checking...</span>
-                    </span>
-                    <span class="model-badge-mini" id="sidebar-model-badge">__OLLAMA_MODEL__</span>
+                <!-- External & Operational Workspace Links -->
+                <div class="sidebar-ext-links">
+                    <a class="sidebar-ext-link" href="/data-operasional">
+                        <span class="sidebar-ext-link-left">
+                            <i data-lucide="database" style="width:15px; height:15px;"></i>
+                            <span>Data Operasional</span>
+                        </span>
+                        <i data-lucide="chevron-right" style="width:13px; height:13px; color:var(--text-muted);"></i>
+                    </a>
+                    <a class="sidebar-ext-link" href="http://localhost:5601" target="_blank" rel="noopener">
+                        <span class="sidebar-ext-link-left">
+                            <i data-lucide="layout-dashboard" style="width:15px; height:15px;"></i>
+                            <span>OpenSearch Dashboards</span>
+                        </span>
+                        <i data-lucide="external-link" style="width:13px; height:13px; color:var(--text-muted);"></i>
+                    </a>
+                </div>
+
+                <!-- Live Ollama & Gemini Status Pills -->
+                <div class="sidebar-status-stack">
+                    <div class="sidebar-status-strip" onclick="openStatusModal()" style="cursor:pointer;" title="Klik untuk melihat status koneksi layanan">
+                        <span class="status-indicator">
+                            <span class="status-dot" id="ollama-dot"></span>
+                            <span id="ollama-text" style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">Checking...</span>
+                        </span>
+                        <span class="model-badge-mini" id="sidebar-model-badge">__OLLAMA_MODEL__</span>
+                    </div>
+                    <div class="sidebar-status-strip" onclick="openStatusModal()" style="cursor:pointer;" title="Status koneksi Gemini API">
+                        <span class="status-indicator">
+                            <span class="status-dot" id="gemini-dot"></span>
+                            <span>Gemini</span>
+                        </span>
+                        <span class="model-badge-mini" id="gemini-state">memeriksa...</span>
+                    </div>
                 </div>
             </div>
         </div>
@@ -2880,9 +3375,10 @@
                     <select id="model-selector" class="visually-hidden-select" tabindex="-1" aria-hidden="true" onchange="onModelChange(this.value)">
                         <option value="llama3.2:3b">Meta Llama 3.2 (3B)</option>
                         <option value="qwen2.5:3b">Qwen 2.5 (3B)</option>
+                        <option value="__GEMINI_MODEL__">Gemini Flash (gratis)</option>
                     </select>
                     <div class="dropdown-menu" id="header-model-menu">
-                        <div class="dropdown-label">Ollama Model</div>
+                        <div class="dropdown-label">AI Model</div>
                         <div id="header-model-list"></div>
                     </div>
                 </div>
@@ -2917,6 +3413,10 @@
                             <div style="display:flex; justify-content:space-between; gap:8px;">
                                 <span style="color:var(--text-secondary);">Ollama LLM</span>
                                 <strong id="notif-ollama-status" style="color:var(--text-primary);">Checking...</strong>
+                            </div>
+                            <div style="display:flex; justify-content:space-between; gap:8px;">
+                                <span style="color:var(--text-secondary);">Gemini API</span>
+                                <strong id="notif-gemini-status" style="color:var(--text-primary);">Checking...</strong>
                             </div>
                             <div style="display:flex; justify-content:space-between; gap:8px;">
                                 <span style="color:var(--text-secondary);">OpenSearch</span>
@@ -2988,7 +3488,48 @@
                 </button>
             </div>
 
-            <!-- 5. All Documents / All Chats Grid Panel -->
+            <!-- 5a. Knowledge Base Documents Panel (Connected to /api/documents & /api/upload) -->
+            <div class="documents-container kb-section" id="kb-section" aria-label="Knowledge Base Documents">
+                <div class="docs-header">
+                    <div class="docs-header-left">
+                        <h2 class="docs-heading">Knowledge Base (SOP &amp; Dataset)</h2>
+                        <div class="kb-stats-pills">
+                            <span class="kb-stat-pill"><strong id="kb-chunk-count">–</strong> chunk SOP</span>
+                            <span class="kb-stat-pill"><strong id="kb-comment-count">–</strong> komentar terindeks</span>
+                        </div>
+                    </div>
+                    <div class="docs-controls">
+                        <button class="control-btn" type="button" onclick="loadDocuments()" title="Muat ulang daftar dokumen">
+                            <i data-lucide="refresh-cw" style="width:14px; height:14px;"></i>
+                            <span>Refresh</span>
+                        </button>
+                        <button class="btn-primary" type="button" onclick="document.getElementById('kb-file-input').click()" style="height:34px; padding:0 12px; display:inline-flex; align-items:center; gap:6px;">
+                            <i data-lucide="upload" style="width:14px; height:14px;"></i>
+                            <span>Upload Dokumen</span>
+                        </button>
+                    </div>
+                </div>
+
+                <label class="kb-dropzone" id="dropzone" for="kb-file-input">
+                    <div class="kb-dropzone-left">
+                        <span class="kb-dropzone-icon"><i data-lucide="upload-cloud" style="width:19px; height:19px;"></i></span>
+                        <div>
+                            <div class="kb-dropzone-title">Klik untuk unggah atau seret file ke sini</div>
+                            <div class="kb-dropzone-hint">SOP (.md, .txt, .pdf) masuk knowledge base • Dataset komentar (.csv) masuk index sentimen • Maks. 10 MB</div>
+                            <div id="kb-file-meta" style="font-size:12px; color:var(--accent); margin-top:3px;" hidden></div>
+                        </div>
+                    </div>
+                    <span class="control-btn" style="pointer-events:none;">Pilih File</span>
+                </label>
+                <input id="kb-file-input" type="file" accept=".md,.txt,.pdf,.csv" hidden>
+                <div id="kb-status" class="kb-status" role="status" aria-live="polite" hidden></div>
+
+                <div class="kb-doc-list" id="kb-doc-list">
+                    <div class="kb-empty">Memuat daftar dokumen knowledge base...</div>
+                </div>
+            </div>
+
+            <!-- 5b. All Documents / All Chats Grid Panel -->
             <div class="documents-container">
                 <div class="docs-header">
                     <div class="docs-header-left">
@@ -3061,9 +3602,39 @@
                     </button>
                     <span class="category-chip chip-product" id="chat-category-chip" style="display:none;">Product</span>
                     <span class="chat-session-title" id="chat-session-title">New AI Chat</span>
+                    <span class="chat-mode-indicator" id="rag-indicator" title="Status mode RAG / Agent">
+                        <span class="rag-dot"></span>
+                        <span id="rag-indicator-text">RAG Aktif — jawaban hanya dari dokumen</span>
+                    </span>
                 </div>
 
                 <div class="chat-subbar-actions">
+                    <label class="mode-toggle-pill rag-off" id="agent-toggle-wrapper" title="Mode Agent (LangGraph): model memutuskan sendiri kapan memanggil tool pencarian SOP.">
+                        <span>Agent</span>
+                        <span class="mode-toggle-switch">
+                            <input type="checkbox" id="agent-toggle" onchange="onAgentToggle(this.checked)">
+                            <span class="mode-toggle-slider"></span>
+                        </span>
+                        <span class="mode-toggle-state" id="agent-toggle-state">Mati</span>
+                    </label>
+                    <label class="mode-toggle-pill" id="rag-toggle-wrapper" title="RAG aktif: jawaban hanya dari dokumen/SOP. RAG mati: jawaban bebas dari pengetahuan model.">
+                        <span>RAG</span>
+                        <span class="mode-toggle-switch">
+                            <input type="checkbox" id="rag-toggle" checked onchange="onRagToggle(this.checked)">
+                            <span class="mode-toggle-slider"></span>
+                        </span>
+                        <span class="mode-toggle-state" id="rag-toggle-state">Aktif</span>
+                    </label>
+                    <div class="dropdown-anchor" id="chat-folder-anchor">
+                        <button class="sub-action-btn" id="btn-chat-folder" type="button" onclick="toggleDropdown('chat-folder-menu', event)" title="Pindahkan sesi ke folder">
+                            <i data-lucide="folder" style="width:14px; height:14px;"></i>
+                            <span id="chat-folder-label">Folder</span>
+                        </button>
+                        <div class="dropdown-menu" id="chat-folder-menu">
+                            <div class="dropdown-label">Pindahkan ke Folder</div>
+                            <div id="chat-folder-list"></div>
+                        </div>
+                    </div>
                     <button class="sub-action-btn" id="btn-chat-save" onclick="toggleActiveSessionFlag('saved')" title="Bookmark percakapan">
                         <i data-lucide="bookmark" style="width:14px; height:14px;"></i>
                         <span>Save</span>
@@ -3146,9 +3717,9 @@
                     <button
                         class="input-action-btn"
                         type="button"
-                        title="Dataset Aktif / Lampiran"
-                        aria-label="Active dataset info"
-                        onclick="showToast('Dataset aktif: data/social_media_comments.csv &amp; SOP Knowledge Base')"
+                        title="Unggah dokumen ke Knowledge Base"
+                        aria-label="Upload document to Knowledge Base"
+                        onclick="document.getElementById('kb-file-input').click()"
                     >
                         <i data-lucide="paperclip" style="width:18px; height:18px;"></i>
                     </button>
@@ -3271,6 +3842,10 @@
                     <strong id="modal-ollama-status">Checking...</strong>
                 </div>
                 <div style="display:flex; justify-content:space-between; padding:10px 12px; border-radius:12px; background:var(--surface-muted);">
+                    <span style="color:var(--text-secondary);">Gemini API</span>
+                    <strong id="modal-gemini-status">Checking...</strong>
+                </div>
+                <div style="display:flex; justify-content:space-between; padding:10px 12px; border-radius:12px; background:var(--surface-muted);">
                     <span style="color:var(--text-secondary);">OpenSearch Vector Store</span>
                     <strong id="modal-opensearch-status">Checking...</strong>
                 </div>
@@ -3324,6 +3899,9 @@
         let sessions = [];
         let customFolders = [];
         let currentSelectedModel = localStorage.getItem('sonar_selected_model') || '__OLLAMA_MODEL__';
+        let useRag = localStorage.getItem('sonar_use_rag') !== 'false';
+        let agentMode = localStorage.getItem('sonar_agent_mode') === 'true';
+        const REFUSAL_PREFIX = 'Maaf, informasi tersebut tidak ada di dokumen';
 
         let currentView = 'dashboard'; // 'dashboard' | 'chat'
         let activeCollection = 'all';  // 'all' | 'chats' | 'shared' | 'saved' | 'archived'
@@ -3426,16 +4004,7 @@
         if (window.marked) {
             marked.setOptions({
                 breaks: true,
-                gfm: true,
-                highlight: function (code, lang) {
-                    if (window.hljs) {
-                        if (lang && hljs.getLanguage(lang)) {
-                            return hljs.highlight(code, { language: lang }).value;
-                        }
-                        return hljs.highlightAuto(code).value;
-                    }
-                    return code;
-                }
+                gfm: true
             });
         }
 
@@ -3567,8 +4136,54 @@
         }
 
         // ==========================================================
-        // MODEL SELECTION (PRESERVED LOGIC)
+        // MODEL SELECTION, RAG & AGENT TOGGLES
         // ==========================================================
+        function onRagToggle(checked) {
+            useRag = checked;
+            try { localStorage.setItem('sonar_use_rag', checked ? 'true' : 'false'); } catch (e) {}
+            updateRagToggle();
+        }
+
+        function updateRagToggle() {
+            const toggle = document.getElementById('rag-toggle');
+            const wrapper = document.getElementById('rag-toggle-wrapper');
+            const state = document.getElementById('rag-toggle-state');
+            const indicator = document.getElementById('rag-indicator');
+            const indicatorText = document.getElementById('rag-indicator-text');
+            if (toggle) toggle.checked = useRag;
+            if (wrapper) wrapper.classList.toggle('rag-off', !useRag);
+            if (state) state.textContent = useRag ? 'Aktif' : 'Mati';
+            if (indicator && !agentMode) indicator.classList.toggle('off', !useRag);
+            if (indicatorText && !agentMode) {
+                indicatorText.textContent = useRag
+                    ? 'RAG Aktif — jawaban hanya dari dokumen'
+                    : 'RAG Mati — jawaban bebas dari pengetahuan model';
+            }
+        }
+
+        function onAgentToggle(checked) {
+            agentMode = checked;
+            try { localStorage.setItem('sonar_agent_mode', checked ? 'true' : 'false'); } catch (e) {}
+            updateAgentToggle();
+        }
+
+        function updateAgentToggle() {
+            const toggle = document.getElementById('agent-toggle');
+            const wrapper = document.getElementById('agent-toggle-wrapper');
+            const state = document.getElementById('agent-toggle-state');
+            const indicator = document.getElementById('rag-indicator');
+            const indicatorText = document.getElementById('rag-indicator-text');
+            if (toggle) toggle.checked = agentMode;
+            if (wrapper) wrapper.classList.toggle('rag-off', !agentMode);
+            if (state) state.textContent = agentMode ? 'Aktif' : 'Mati';
+            if (agentMode && indicatorText) {
+                indicatorText.textContent = 'Mode Agent — model memutuskan kapan mencari SOP';
+                if (indicator) indicator.classList.remove('off');
+            } else {
+                updateRagToggle();
+            }
+        }
+
         function onModelChange(newModel) {
             currentSelectedModel = newModel;
             try {
@@ -3738,8 +4353,68 @@
             }
             closeModal('modal-folder');
             renderCustomFoldersInFilter();
-            setCategoryFilter(val);
-            showToast(`Folder "${val}" dibuat`);
+            renderChatFolderMenu();
+            if (currentView === 'chat' && getActiveSession()) {
+                assignSessionFolder(val);
+            } else {
+                setCategoryFilter(val);
+                showToast(`Folder "${val}" dibuat`);
+            }
+        }
+
+        function assignSessionFolder(folderName) {
+            const current = getActiveSession();
+            if (!current) {
+                showToast('Kirim pesan pertama sebelum memindahkan sesi ke folder');
+                return;
+            }
+            current.folder = folderName || '';
+            current.updatedAt = new Date().toISOString();
+            saveSessionsToStorage();
+            updateChatSubbar();
+            renderSessionsList();
+            renderDashboardGrid();
+            closeAllDropdowns();
+            showToast(folderName ? `Sesi dipindahkan ke folder "${folderName}"` : 'Sesi dikeluarkan dari folder');
+        }
+
+        function renderChatFolderMenu() {
+            const container = document.getElementById('chat-folder-list');
+            if (!container) return;
+            const current = getActiveSession();
+            const currentFolder = current ? (current.folder || '') : '';
+            container.innerHTML = '';
+
+            const noneBtn = document.createElement('button');
+            noneBtn.type = 'button';
+            noneBtn.className = 'dropdown-item' + (!currentFolder ? ' selected' : '');
+            noneBtn.innerHTML = '<span>Tanpa Folder</span>' + (!currentFolder ? '<i data-lucide="check" style="width:13px; height:13px;"></i>' : '');
+            noneBtn.onclick = () => assignSessionFolder('');
+            container.appendChild(noneBtn);
+
+            customFolders.forEach(f => {
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'dropdown-item' + (currentFolder === f ? ' selected' : '');
+                btn.innerHTML = `<span>${escapeHtml(f)}</span>` + (currentFolder === f ? '<i data-lucide="check" style="width:13px; height:13px;"></i>' : '');
+                btn.onclick = () => assignSessionFolder(f);
+                container.appendChild(btn);
+            });
+
+            const divider = document.createElement('div');
+            divider.style.cssText = 'height:1px; background:var(--border-subtle); margin:5px 4px;';
+            container.appendChild(divider);
+
+            const createBtn = document.createElement('button');
+            createBtn.type = 'button';
+            createBtn.className = 'dropdown-item';
+            createBtn.innerHTML = '<span>+ Buat Folder Baru</span><i data-lucide="folder-plus" style="width:13px; height:13px;"></i>';
+            createBtn.onclick = () => {
+                closeAllDropdowns();
+                openCreateFolderModal();
+            };
+            container.appendChild(createBtn);
+            refreshIcons();
         }
 
         function openQuickNoteModal() {
@@ -3985,7 +4660,10 @@
                         </div>
                     </div>
                     <div class="doc-card-body">
-                        <span class="category-chip ${chipClass} list-category-chip">${escapeHtml(item.category)}</span>
+                        <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                            <span class="category-chip ${chipClass} list-category-chip">${escapeHtml(item.category)}</span>
+                            ${item.folder ? `<span class="session-folder-badge"><i data-lucide="folder" style="width:10px; height:10px;"></i>${escapeHtml(item.folder)}</span>` : ''}
+                        </div>
                         <div class="doc-card-title" title="${escapeHtml(item.title)}">${escapeHtml(item.title)}</div>
                         <div class="doc-card-footer">
                             <div class="doc-author-meta">
@@ -4241,6 +4919,8 @@
             const btnSave = document.getElementById('btn-chat-save');
             const btnShare = document.getElementById('btn-chat-share');
             const btnArchive = document.getElementById('btn-chat-archive');
+            const btnFolder = document.getElementById('btn-chat-folder');
+            const folderLabel = document.getElementById('chat-folder-label');
 
             if (current) {
                 titleEl.textContent = current.title;
@@ -4250,13 +4930,18 @@
                 btnSave.classList.toggle('active', Boolean(current.saved));
                 btnShare.classList.toggle('active', Boolean(current.shared));
                 btnArchive.classList.toggle('active', Boolean(current.archived));
+                if (btnFolder) btnFolder.classList.toggle('active', Boolean(current.folder));
+                if (folderLabel) folderLabel.textContent = current.folder || 'Folder';
             } else {
                 titleEl.textContent = 'New AI Chat';
                 chipEl.style.display = 'none';
                 btnSave.classList.remove('active');
                 btnShare.classList.remove('active');
                 btnArchive.classList.remove('active');
+                if (btnFolder) btnFolder.classList.remove('active');
+                if (folderLabel) folderLabel.textContent = 'Folder';
             }
+            renderChatFolderMenu();
         }
 
         function toggleActiveSessionFlag(flag) {
@@ -4362,8 +5047,53 @@
         }
 
         // ==========================================================
-        // MESSAGE RENDERING & MARKDOWN CODE COPY
+        // MESSAGE RENDERING, CITATIONS, XSS SANITIZATION & CODE COPY
         // ==========================================================
+        function splitCitations(rawText) {
+            let text = rawText || '';
+            const labels = [];
+            const footerMatch = text.match(/\n+Sumber:\s*((?:\[source:[^\]]+\][,\s]*)+)\s*$/);
+            if (footerMatch) {
+                text = text.slice(0, footerMatch.index).trimEnd();
+            }
+            const re = /\[source:\s*([^|\]]+?)(?:\s*\|[^\]]*)?\]/g;
+            let m;
+            const scanText = footerMatch ? footerMatch[1] : text;
+            while ((m = re.exec(scanText)) !== null) {
+                const label = m[1].trim();
+                if (label && !labels.includes(label)) labels.push(label);
+            }
+            text = text.replace(/\[source:\s*([^|\]]+?)(?:\s*\|[^\]]*)?\]/g, (full, label) => {
+                const clean = label.trim();
+                if (clean && !labels.includes(clean)) labels.push(clean);
+                return '';
+            }).replace(/[ \t]{2,}/g, ' ').trim();
+            return { text, labels };
+        }
+
+        function isRefusal(rawText) {
+            return (rawText || '').trimStart().startsWith(REFUSAL_PREFIX);
+        }
+
+        function sanitizeHtml(html) {
+            if (window.DOMPurify) {
+                return window.DOMPurify.sanitize(html, { USE_PROFILES: { html: true } });
+            }
+            return escapeHtml(html);
+        }
+
+        function renderAssistantHtml(rawText) {
+            const { text, labels } = splitCitations(rawText);
+            let html = formatMarkdownWithCodeCopy(text);
+            if (labels.length > 0) {
+                const chips = labels.map(label =>
+                    `<span class="citation-chip" title="${escapeHtml(label)}"><i data-lucide="file-text" style="width:13px; height:13px; flex-shrink:0;"></i><span>${escapeHtml(label)}</span></span>`
+                ).join('');
+                html += `<div class="citations"><span class="citations-label">Sumber Dokumen</span><div class="citation-chips">${chips}</div></div>`;
+            }
+            return html;
+        }
+
         function renderMessageBubble(role, content, isStreamingBubble = false) {
             const turnRow = document.createElement('div');
             turnRow.className = `turn-row ${role}`;
@@ -4384,11 +5114,18 @@
                 messageBody.appendChild(bubble);
             } else {
                 const bubble = document.createElement('div');
-                bubble.className = 'assistant-bubble';
+                bubble.className = 'assistant-bubble' + (isRefusal(content) ? ' refusal' : '');
+
+                if (isRefusal(content)) {
+                    const refusalLabel = document.createElement('div');
+                    refusalLabel.className = 'refusal-label';
+                    refusalLabel.innerHTML = '<i data-lucide="alert-triangle" style="width:14px; height:14px;"></i><span>Di luar konteks dokumen</span>';
+                    bubble.appendChild(refusalLabel);
+                }
 
                 const assistantContent = document.createElement('div');
                 assistantContent.className = 'assistant-content';
-                assistantContent.innerHTML = formatMarkdownWithCodeCopy(content);
+                assistantContent.innerHTML = renderAssistantHtml(content);
                 bubble.appendChild(assistantContent);
                 messageBody.appendChild(bubble);
 
@@ -4406,15 +5143,20 @@
 
         function formatMarkdownWithCodeCopy(rawText) {
             if (!rawText) return '';
-            const html = window.marked ? marked.parse(rawText) : escapeHtml(rawText).replace(/\n/g, '<br>');
+            const rawHtml = window.marked ? marked.parse(rawText) : escapeHtml(rawText).replace(/\n/g, '<br>');
+            const safeHtml = sanitizeHtml(rawHtml);
 
             const temp = document.createElement('div');
-            temp.innerHTML = html;
+            temp.innerHTML = safeHtml;
 
             temp.querySelectorAll('pre').forEach(pre => {
                 const codeEl = pre.querySelector('code');
                 const langClass = codeEl ? Array.from(codeEl.classList).find(c => c.startsWith('language-')) : null;
                 const langName = langClass ? langClass.replace('language-', '') : 'CODE';
+
+                if (codeEl && window.hljs) {
+                    hljs.highlightElement(codeEl);
+                }
 
                 const container = document.createElement('div');
                 container.className = 'code-container';
@@ -4468,16 +5210,7 @@
             btnRegen.className = 'action-chip-btn';
             btnRegen.type = 'button';
             btnRegen.innerHTML = '<i data-lucide="rotate-ccw" style="width:13px; height:13px;"></i> <span>Buat Ulang</span>';
-            btnRegen.onclick = () => {
-                const current = getActiveSession();
-                if (current && current.messages.length >= 1) {
-                    const lastUserMsg = [...current.messages].reverse().find(m => m.role === 'user');
-                    if (lastUserMsg) {
-                        chatInput.value = lastUserMsg.content;
-                        handleSendClick();
-                    }
-                }
-            };
+            btnRegen.onclick = () => regenerateLastAssistant();
 
             const btnUp = document.createElement('button');
             btnUp.className = 'action-chip-btn';
@@ -4587,6 +5320,42 @@
             renderMessageBubble('user', query);
             chatScrollArea.scrollTop = chatScrollArea.scrollHeight;
 
+            const historyPayload = current.messages.slice(0, -1).map(m => ({
+                role: m.role,
+                content: m.content
+            }));
+            await executeChatRequest(current, query, historyPayload);
+        }
+
+        async function regenerateLastAssistant() {
+            if (isStreaming) return;
+            const current = getActiveSession();
+            if (!current || !current.messages || current.messages.length === 0) return;
+
+            let lastUserIdx = -1;
+            for (let i = current.messages.length - 1; i >= 0; i--) {
+                if (current.messages[i].role === 'user') {
+                    lastUserIdx = i;
+                    break;
+                }
+            }
+            if (lastUserIdx === -1) return;
+
+            // Keep messages up to and including the last user message; drop the previous assistant response
+            current.messages = current.messages.slice(0, lastUserIdx + 1);
+            current.updatedAt = new Date().toISOString();
+            saveSessionsToStorage();
+            renderActiveSessionMessages();
+
+            const query = current.messages[lastUserIdx].content;
+            const historyPayload = current.messages.slice(0, lastUserIdx).map(m => ({
+                role: m.role,
+                content: m.content
+            }));
+            await executeChatRequest(current, query, historyPayload);
+        }
+
+        async function executeChatRequest(current, query, historyPayload) {
             // Assistant Placeholder + Typing Animation
             const turnRow = document.createElement('div');
             turnRow.className = 'turn-row assistant';
@@ -4598,11 +5367,14 @@
             const messageBody = document.createElement('div');
             messageBody.className = 'message-body';
 
+            const thinkingText = agentMode
+                ? 'mode Agent, memutuskan perlu tool atau tidak...'
+                : (useRag ? 'sedang memproses konteks dokumen...' : 'menjawab tanpa RAG...');
             const thinkingBadge = document.createElement('div');
             thinkingBadge.className = 'thinking-indicator';
             thinkingBadge.innerHTML = `
                 <div class="dot-flashing"><span></span><span></span><span></span></div>
-                <span>S.O.N.A.R (${escapeHtml(currentSelectedModel)}) sedang memproses konteks...</span>
+                <span>S.O.N.A.R (${escapeHtml(currentSelectedModel)}) ${thinkingText}</span>
             `;
             messageBody.appendChild(thinkingBadge);
 
@@ -4621,16 +5393,76 @@
             refreshIcons();
             chatScrollArea.scrollTop = chatScrollArea.scrollHeight;
 
-            // Execute SSE Stream
             setStreamingState(true);
             currentAbortController = new AbortController();
             let accumulatedText = '';
+            let pendingRenderFrame = null;
+
+            const finalizeBubble = (finalText, actionCopyText) => {
+                if (pendingRenderFrame) {
+                    cancelAnimationFrame(pendingRenderFrame);
+                    pendingRenderFrame = null;
+                }
+                thinkingBadge.remove();
+                assistantBubble.style.display = 'block';
+                const refusal = isRefusal(finalText);
+                assistantBubble.classList.toggle('refusal', refusal);
+                assistantBubble.innerHTML = '';
+                if (refusal) {
+                    const refusalLabel = document.createElement('div');
+                    refusalLabel.className = 'refusal-label';
+                    refusalLabel.innerHTML = '<i data-lucide="alert-triangle" style="width:14px; height:14px;"></i><span>Di luar konteks dokumen</span>';
+                    assistantBubble.appendChild(refusalLabel);
+                }
+                const contentEl = document.createElement('div');
+                contentEl.className = 'assistant-content';
+                contentEl.innerHTML = renderAssistantHtml(finalText);
+                assistantBubble.appendChild(contentEl);
+
+                messageBody.appendChild(createMessageActionBar(actionCopyText != null ? actionCopyText : finalText));
+                refreshIcons();
+                chatScrollArea.scrollTop = chatScrollArea.scrollHeight;
+            };
 
             try {
-                const historyPayload = current.messages.slice(0, -1).map(m => ({
-                    role: m.role,
-                    content: m.content
-                }));
+                if (agentMode) {
+                    const agentRes = await fetch('/api/agent/chat', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            message: query,
+                            history: historyPayload,
+                            temperature: 0.2,
+                            model: currentSelectedModel
+                        }),
+                        signal: currentAbortController.signal
+                    });
+
+                    if (!agentRes.ok) {
+                        let detail = `Server status ${agentRes.status}`;
+                        try {
+                            const errBody = await agentRes.json();
+                            if (errBody && errBody.detail) detail = errBody.detail;
+                        } catch (e) {}
+                        throw new Error(detail);
+                    }
+
+                    const agentData = await agentRes.json();
+                    accumulatedText = agentData.response || '';
+                    const toolsUsed = (agentData.called_tools || []).join(', ');
+                    if (toolsUsed) {
+                        accumulatedText += `\n\n*(Mode Agent — tool dipanggil: ${toolsUsed}, ${agentData.tool_rounds || 0} putaran)*`;
+                    } else {
+                        accumulatedText += '\n\n*(Mode Agent — dijawab langsung tanpa tool)*';
+                    }
+
+                    current.messages.push({ role: 'assistant', content: accumulatedText });
+                    current.updatedAt = new Date().toISOString();
+                    saveSessionsToStorage();
+                    renderSessionsList();
+                    finalizeBubble(accumulatedText);
+                    return;
+                }
 
                 const response = await fetch('/api/chat/stream', {
                     method: 'POST',
@@ -4639,19 +5471,34 @@
                         message: query,
                         history: historyPayload,
                         temperature: 0.2,
-                        model: currentSelectedModel
+                        model: currentSelectedModel,
+                        use_rag: useRag
                     }),
                     signal: currentAbortController.signal
                 });
 
                 if (!response.ok) {
-                    throw new Error(`Server status ${response.status}`);
+                    let detail = `Server status ${response.status}`;
+                    try {
+                        const errBody = await response.json();
+                        if (errBody && errBody.detail) detail = errBody.detail;
+                    } catch (e) {}
+                    throw new Error(detail);
                 }
 
                 const reader = response.body.getReader();
                 const decoder = new TextDecoder('utf-8');
                 let buffer = '';
                 let hasReceivedFirstToken = false;
+
+                const scheduleStreamRender = () => {
+                    if (pendingRenderFrame) return;
+                    pendingRenderFrame = requestAnimationFrame(() => {
+                        pendingRenderFrame = null;
+                        assistantContent.innerHTML = renderAssistantHtml(accumulatedText);
+                        chatScrollArea.scrollTop = chatScrollArea.scrollHeight;
+                    });
+                };
 
                 while (true) {
                     const { done, value } = await reader.read();
@@ -4674,8 +5521,7 @@
                                         assistantBubble.style.display = 'block';
                                     }
                                     accumulatedText += parsed.content;
-                                    assistantContent.innerHTML = formatMarkdownWithCodeCopy(accumulatedText);
-                                    chatScrollArea.scrollTop = chatScrollArea.scrollHeight;
+                                    scheduleStreamRender();
                                 } else if (parsed.error) {
                                     throw new Error(parsed.error);
                                 }
@@ -4688,36 +5534,32 @@
                     }
                 }
 
-                if (!hasReceivedFirstToken) {
-                    thinkingBadge.remove();
-                    assistantBubble.style.display = 'block';
-                }
-
                 current.messages.push({ role: 'assistant', content: accumulatedText });
                 current.updatedAt = new Date().toISOString();
                 saveSessionsToStorage();
                 renderSessionsList();
-
-                messageBody.appendChild(createMessageActionBar(accumulatedText));
-                refreshIcons();
+                finalizeBubble(accumulatedText);
 
             } catch (err) {
+                if (pendingRenderFrame) {
+                    cancelAnimationFrame(pendingRenderFrame);
+                    pendingRenderFrame = null;
+                }
                 if (err.name === 'AbortError') {
-                    thinkingBadge.remove();
-                    assistantBubble.style.display = 'block';
                     if (accumulatedText) {
                         const stoppedText = accumulatedText + '\n\n*(Respons dihentikan oleh pengguna)*';
                         current.messages.push({ role: 'assistant', content: stoppedText });
                         current.updatedAt = new Date().toISOString();
-                        assistantContent.innerHTML = formatMarkdownWithCodeCopy(stoppedText);
                         saveSessionsToStorage();
-                        messageBody.appendChild(createMessageActionBar(accumulatedText));
-                        refreshIcons();
+                        renderSessionsList();
+                        finalizeBubble(stoppedText, accumulatedText);
+                    } else {
+                        turnRow.remove();
                     }
                 } else {
                     thinkingBadge.remove();
                     assistantBubble.style.display = 'block';
-                    assistantContent.innerHTML = `<span style="color:var(--danger);">⚠️ Gagal mendapatkan jawaban: ${escapeHtml(err.message)}. Pastikan backend FastAPI &amp; Ollama aktif.</span>`;
+                    assistantContent.innerHTML = `<span style="color:var(--danger);">⚠️ Gagal mendapatkan jawaban: ${escapeHtml(err.message)}. Pastikan backend FastAPI &amp; layanan AI aktif.</span>`;
                 }
             } finally {
                 setStreamingState(false);
@@ -4726,16 +5568,188 @@
         }
 
         // ==========================================================
-        // BACKEND HEALTH CHECK (PRESERVED /health ENDPOINT)
+        // KNOWLEDGE BASE DOCUMENTS (/api/documents, /api/upload, DELETE)
+        // ==========================================================
+        function formatFileSize(bytes) {
+            if (bytes == null) return '';
+            if (bytes < 1024) return bytes + ' B';
+            if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1).replace('.', ',') + ' KB';
+            return (bytes / (1024 * 1024)).toFixed(1).replace('.', ',') + ' MB';
+        }
+
+        function formatDocDate(iso) {
+            if (!iso) return '';
+            const d = new Date(iso);
+            if (isNaN(d.getTime())) return '';
+            return d.toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' });
+        }
+
+        function docIconClass(name) {
+            const ext = (String(name || '').split('.').pop() || '').toLowerCase();
+            if (ext === 'pdf') return 'orange';
+            if (ext === 'md') return '';
+            return 'mint';
+        }
+
+        function showKbStatus(kind, message) {
+            const el = document.getElementById('kb-status');
+            if (!el) return;
+            el.className = 'kb-status ' + kind;
+            el.textContent = message;
+            el.hidden = false;
+        }
+
+        async function loadDocuments() {
+            const list = document.getElementById('kb-doc-list');
+            if (!list) return;
+            try {
+                const res = await fetch('/api/documents');
+                if (!res.ok) throw new Error('Server status ' + res.status);
+                const data = await res.json();
+                const chunkEl = document.getElementById('kb-chunk-count');
+                const commentEl = document.getElementById('kb-comment-count');
+                if (chunkEl) chunkEl.textContent = String(data.knowledge_base_chunks ?? '–');
+                if (commentEl) commentEl.textContent = (data.comment_documents ?? 0).toLocaleString('id-ID');
+
+                if (!data.documents || data.documents.length === 0) {
+                    list.innerHTML = '<div class="kb-empty">Belum ada dokumen. Unggah SOP pertamamu di atas.</div>';
+                    return;
+                }
+
+                list.innerHTML = '';
+                data.documents.forEach(doc => {
+                    const row = document.createElement('div');
+                    row.className = 'kb-doc-row';
+
+                    const metaParts = [];
+                    if (doc.added_at) metaParts.push(formatDocDate(doc.added_at));
+                    if (doc.size_bytes != null) metaParts.push(formatFileSize(doc.size_bytes));
+                    if (!doc.file_present) metaParts.push('file tidak ada di folder');
+
+                    row.innerHTML = `
+                        <div class="kb-doc-main">
+                            <span class="kb-doc-icon ${docIconClass(doc.name)}"><i data-lucide="file-text" style="width:16px; height:16px;"></i></span>
+                            <div class="kb-doc-info">
+                                <div class="kb-doc-name-row">
+                                    <span class="kb-doc-name" title="${escapeHtml(doc.name)}">${escapeHtml(doc.name)}</span>
+                                    ${doc.is_core ? '<span class="kb-badge kb-badge-core">SOP Inti</span>' : ''}
+                                </div>
+                                <div class="kb-doc-meta">${escapeHtml(metaParts.join(' • ') || 'Knowledge Base')}</div>
+                            </div>
+                        </div>
+                        <div class="kb-doc-right">
+                            <span class="kb-badge kb-badge-indexed"><i data-lucide="check-circle-2" style="width:12px; height:12px;"></i>Terindeks</span>
+                            <span class="kb-chunk-pill">${escapeHtml(String(doc.chunk_count))} chunk</span>
+                        </div>
+                    `;
+
+                    const delBtn = document.createElement('button');
+                    delBtn.type = 'button';
+                    delBtn.className = 'kb-del-btn';
+                    delBtn.innerHTML = '<i data-lucide="trash-2" style="width:15px; height:15px;"></i>';
+                    if (doc.is_core) {
+                        delBtn.disabled = true;
+                        delBtn.title = 'SOP inti tidak bisa dihapus';
+                        delBtn.setAttribute('aria-label', 'SOP inti tidak bisa dihapus');
+                    } else {
+                        delBtn.title = 'Hapus dokumen ini dari knowledge base';
+                        delBtn.setAttribute('aria-label', 'Hapus dokumen ' + doc.name);
+                        delBtn.onclick = () => deleteDocument(doc);
+                    }
+                    row.querySelector('.kb-doc-right').appendChild(delBtn);
+                    list.appendChild(row);
+                });
+                refreshIcons();
+            } catch (err) {
+                list.innerHTML = `<div class="kb-empty">Gagal memuat daftar dokumen: ${escapeHtml(err.message)}</div>`;
+            }
+        }
+
+        async function deleteDocument(doc) {
+            const ok = confirm(`Hapus "${doc.name}" dari knowledge base?\n\n${doc.chunk_count} chunk akan dihapus dari index dan file-nya dihapus dari folder knowledge-base.`);
+            if (!ok) return;
+            showKbStatus('loading', `Menghapus ${doc.name}...`);
+            try {
+                const res = await fetch('/api/documents/' + encodeURIComponent(doc.name), { method: 'DELETE' });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) throw new Error(data.detail || ('Server status ' + res.status));
+                const msg = `${data.name} terhapus: ${data.chunks_deleted} chunk dihapus dari index${data.file_removed ? ' dan file dihapus dari folder' : ''}. Total chunk sekarang ${data.knowledge_base_chunks}.`;
+                showKbStatus('success', msg);
+                showToast(`Dokumen ${data.name} dihapus`);
+                loadDocuments();
+            } catch (err) {
+                showKbStatus('error', 'Gagal menghapus dokumen: ' + err.message);
+            }
+        }
+
+        async function uploadKbFile(file) {
+            if (!file) return;
+            const meta = document.getElementById('kb-file-meta');
+            if (meta) {
+                meta.textContent = `${file.name} (${formatFileSize(file.size)})`;
+                meta.hidden = false;
+            }
+            showKbStatus('loading', `Mengunggah dan mengindeks ${file.name}... proses embedding bisa makan waktu, tunggu sebentar.`);
+            showToast(`Mengunggah ${file.name}...`);
+            const form = new FormData();
+            form.append('file', file);
+            try {
+                const res = await fetch('/api/upload', { method: 'POST', body: form });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) throw new Error(data.detail || ('Server status ' + res.status));
+                let msg = `${data.filename} masuk index ${data.index_name}: ${data.chunks_ingested} chunk terindeks (total index ${data.index_count_before} → ${data.index_count_after}).`;
+                if (data.failed_rows && data.failed_rows.length > 0) {
+                    msg += ` ${data.failed_rows.length} baris CSV gagal diproses, periksa format tanggalnya (YYYY-MM-DD).`;
+                    showKbStatus('warning', msg);
+                } else {
+                    showKbStatus('success', msg);
+                }
+                showToast(`${data.filename} berhasil diindeks`);
+                loadDocuments();
+            } catch (err) {
+                showKbStatus('error', 'Upload gagal: ' + err.message);
+                showToast('Upload gagal: ' + err.message);
+            } finally {
+                const input = document.getElementById('kb-file-input');
+                if (input) input.value = '';
+            }
+        }
+
+        const kbFileInput = document.getElementById('kb-file-input');
+        const kbDropzone = document.getElementById('dropzone');
+        if (kbFileInput) {
+            kbFileInput.addEventListener('change', () => uploadKbFile(kbFileInput.files[0]));
+        }
+        if (kbDropzone) {
+            ['dragenter', 'dragover'].forEach(ev => kbDropzone.addEventListener(ev, (e) => {
+                e.preventDefault();
+                kbDropzone.classList.add('dragover');
+            }));
+            ['dragleave', 'drop'].forEach(ev => kbDropzone.addEventListener(ev, (e) => {
+                e.preventDefault();
+                kbDropzone.classList.remove('dragover');
+            }));
+            kbDropzone.addEventListener('drop', (e) => {
+                const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+                if (file) uploadKbFile(file);
+            });
+        }
+
+        // ==========================================================
+        // BACKEND HEALTH CHECK (OLLAMA, GEMINI & OPENSEARCH)
         // ==========================================================
         async function checkBackendHealth() {
             const dot = document.getElementById('ollama-dot');
             const notifDot = document.getElementById('notif-dot');
             const text = document.getElementById('ollama-text');
             const selector = document.getElementById('model-selector');
+            const gemDot = document.getElementById('gemini-dot');
+            const gemState = document.getElementById('gemini-state');
             const notifOllama = document.getElementById('notif-ollama-status');
+            const notifGemini = document.getElementById('notif-gemini-status');
             const notifOS = document.getElementById('notif-opensearch-status');
             const modalOllama = document.getElementById('modal-ollama-status');
+            const modalGemini = document.getElementById('modal-gemini-status');
             const modalOS = document.getElementById('modal-opensearch-status');
 
             try {
@@ -4745,45 +5759,74 @@
                 if (notifOS) notifOS.textContent = data.opensearch_status || 'unknown';
                 if (modalOS) modalOS.textContent = data.opensearch_status || 'unknown';
 
+                const geminiModel = data.gemini_model || '__GEMINI_MODEL__';
+                if (data.gemini_configured) {
+                    if (gemDot) gemDot.className = 'status-dot online';
+                    if (gemState) gemState.textContent = geminiModel;
+                    if (notifGemini) notifGemini.textContent = `Connected (${geminiModel})`;
+                    if (modalGemini) modalGemini.textContent = `Connected (${geminiModel})`;
+                } else {
+                    if (gemDot) gemDot.className = 'status-dot offline';
+                    if (gemState) gemState.textContent = 'key belum diatur';
+                    if (notifGemini) notifGemini.textContent = 'API key belum diatur';
+                    if (modalGemini) modalGemini.textContent = 'API key belum diatur';
+                }
+
+                const currentVal = currentSelectedModel;
+                const ollamaModels = (data.ollama_status === 'connected' && Array.isArray(data.chat_models)) ? data.chat_models : [];
+
                 if (data.ollama_status === 'connected') {
                     dot.className = 'status-dot online';
                     if (notifDot) notifDot.classList.add('online');
                     text.textContent = 'Ollama Online';
                     if (notifOllama) notifOllama.textContent = 'Connected';
                     if (modalOllama) modalOllama.textContent = 'Connected';
-
-                    if (data.chat_models && data.chat_models.length > 0) {
-                        const currentVal = currentSelectedModel;
-                        selector.innerHTML = '';
-                        data.chat_models.forEach(m => {
-                            const opt = document.createElement('option');
-                            opt.value = m;
-                            let label = m;
-                            if (m.includes('llama3.2')) label = 'Meta Llama 3.2 (3B)';
-                            else if (m.includes('qwen2.5')) label = 'Qwen 2.5 (3B)';
-                            opt.textContent = label;
-                            selector.appendChild(opt);
-                        });
-                        if (data.chat_models.includes(currentVal)) {
-                            selector.value = currentVal;
-                        } else {
-                            currentSelectedModel = data.chat_models[0];
-                            selector.value = currentSelectedModel;
-                        }
-                    }
                 } else {
                     dot.className = 'status-dot offline';
-                    if (notifDot) notifDot.classList.remove('online');
+                    if (notifDot) notifDot.classList.toggle('online', Boolean(data.gemini_configured));
                     text.textContent = 'Ollama Offline';
                     if (notifOllama) notifOllama.textContent = 'Disconnected';
                     if (modalOllama) modalOllama.textContent = 'Disconnected';
                 }
+
+                if (selector) {
+                    selector.innerHTML = '';
+                    ollamaModels.forEach(m => {
+                        const opt = document.createElement('option');
+                        opt.value = m;
+                        let label = m;
+                        if (m.includes('llama3.2')) label = 'Meta Llama 3.2 (3B)';
+                        else if (m.includes('qwen2.5')) label = 'Qwen 2.5 (3B)';
+                        opt.textContent = label;
+                        selector.appendChild(opt);
+                    });
+
+                    const gopt = document.createElement('option');
+                    gopt.value = geminiModel;
+                    gopt.textContent = data.gemini_configured ? 'Gemini Flash (gratis)' : 'Gemini Flash (API key belum diatur)';
+                    selector.appendChild(gopt);
+
+                    const allVals = [...ollamaModels, geminiModel];
+                    if (allVals.includes(currentVal)) {
+                        selector.value = currentVal;
+                    } else if (ollamaModels.length > 0) {
+                        currentSelectedModel = ollamaModels[0];
+                        selector.value = currentSelectedModel;
+                    } else {
+                        currentSelectedModel = geminiModel;
+                        selector.value = currentSelectedModel;
+                    }
+                }
             } catch (e) {
                 dot.className = 'status-dot offline';
+                if (gemDot) gemDot.className = 'status-dot offline';
+                if (gemState) gemState.textContent = 'offline';
                 if (notifDot) notifDot.classList.remove('online');
                 text.textContent = 'Backend Offline';
                 if (notifOllama) notifOllama.textContent = 'Offline';
                 if (modalOllama) modalOllama.textContent = 'Offline';
+                if (notifGemini) notifGemini.textContent = 'Offline';
+                if (modalGemini) modalGemini.textContent = 'Offline';
                 if (notifOS) notifOS.textContent = 'Offline';
                 if (modalOS) modalOS.textContent = 'Offline';
             }
@@ -4795,9 +5838,13 @@
         // ==========================================================
         loadSessionsFromStorage();
         renderCustomFoldersInFilter();
+        renderChatFolderMenu();
         updateThemeToggleA11y();
+        updateRagToggle();
+        updateAgentToggle();
         openDashboard('all');
         checkBackendHealth();
+        loadDocuments();
         autoResizeTextarea();
         refreshIcons();
 
