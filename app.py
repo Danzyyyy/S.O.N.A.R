@@ -1,5 +1,6 @@
 import datetime
 import os
+import httpx
 import pandas as pd
 import streamlit as st
 from langchain_core.prompts import ChatPromptTemplate
@@ -24,6 +25,7 @@ OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
 LLM_MODEL = os.getenv("LLM_MODEL", "llama3.2")
 EMBED_MODEL = os.getenv("EMBED_MODEL", "nomic-embed-text")
 CSV_PATH = os.getenv("CSV_PATH", "data/social_media_comments.csv")
+API_BASE_URL = os.getenv("API_BASE_URL", "http://localhost:8000").rstrip("/")
 
 
 def load_csv_data():
@@ -162,6 +164,62 @@ with st.sidebar:
 
     st.divider()
 
+    st.subheader("📤 Upload SOP / Dataset CSV")
+    uploaded_file = st.file_uploader(
+        "Upload file SOP (.md, .pdf, .txt) atau CSV komentar (.csv)",
+        type=["md", "pdf", "txt", "csv"],
+        help="Batas ukuran maksimal 10 MB. File akan langsung di-ingest ke OpenSearch melalui FastAPI.",
+    )
+    if st.button(
+        "⬆️ Upload & Ingest ke OpenSearch",
+        use_container_width=True,
+        disabled=uploaded_file is None,
+    ):
+        with st.spinner(f"Mengunggah dan meng-ingest `{uploaded_file.name}`..."):
+            try:
+                files_payload = {
+                    "file": (
+                        uploaded_file.name,
+                        uploaded_file.getvalue(),
+                        uploaded_file.type or "application/octet-stream",
+                    )
+                }
+                resp = httpx.post(
+                    f"{API_BASE_URL}/api/upload",
+                    files=files_payload,
+                    timeout=180.0,
+                )
+                if resp.status_code == 200:
+                    data = resp.json()
+                    st.success(
+                        f"Berhasil upload `{data.get('filename')}` ({str(data.get('file_type', '')).upper()})"
+                    )
+                    st.markdown(
+                        f"- **Index**: `{data.get('index_name')}`\n"
+                        f"- **Dokumen masuk**: `{data.get('documents_ingested', 0)}`\n"
+                        f"- **Chunk masuk**: `{data.get('chunks_ingested', 0)}`\n"
+                        f"- **Count index**: `{data.get('index_count_before', 0)}` → `{data.get('index_count_after', 0)}`"
+                    )
+                    if data.get("doc_id_prefix"):
+                        st.caption(f"Prefix `doc_id`: `{data['doc_id_prefix']}`")
+                    failed_rows = data.get("failed_rows") or []
+                    if failed_rows:
+                        st.warning(f"{len(failed_rows)} baris/chunk gagal diproses:")
+                        st.json(failed_rows)
+                else:
+                    try:
+                        err_body = resp.json()
+                        err_msg = err_body.get("detail", resp.text)
+                    except Exception:
+                        err_msg = resp.text
+                    st.error(f"Upload gagal (HTTP {resp.status_code}): {err_msg}")
+            except httpx.RequestError as req_err:
+                st.error(f"Gagal terhubung ke API `{API_BASE_URL}/api/upload`: {req_err}")
+            except Exception as e:
+                st.error(f"Terjadi kesalahan saat upload: {e}")
+
+    st.divider()
+
     st.subheader("Filter Retrieval Metadata")
     sentiment_options = ["All", "negative", "neutral", "positive"]
     selected_sentiment = st.selectbox("Sentimen", sentiment_options, index=0)
@@ -181,6 +239,7 @@ with st.sidebar:
 
     st.divider()
     st.caption("ℹ️ **Status Koneksi Layanan:**")
+    st.caption(f"- **FastAPI Upload API**: `{API_BASE_URL}`")
     st.caption(f"- **ChromaDB**: `{CHROMA_HOST}:{CHROMA_PORT}`")
     st.caption(f"- **Ollama API**: `{OLLAMA_BASE_URL}`")
     st.caption(f"- **Model LLM**: `{LLM_MODEL}`")

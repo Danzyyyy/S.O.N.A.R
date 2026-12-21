@@ -37,45 +37,65 @@ def ingest_knowledge_base(
     base_url: Optional[str] = None,
     embed_model: str = "nomic-embed-text",
     index_name: str = "knowledge-base",
+    file_path: Optional[str] = None,
+    errors: Optional[list] = None,
 ) -> int:
     """
-    Membaca dokumen dari folder knowledge-base, membuat embedding vektor 768 dimensi via Ollama,
-    dan mengindeksnya ke dalam OpenSearch.
+    Membaca dokumen dari folder knowledge-base (atau satu file jika file_path diberikan),
+    membuat embedding vektor 768 dimensi via Ollama, dan mengindeksnya ke dalam OpenSearch.
     """
-    target_dir = kb_path or os.getenv("KNOWLEDGE_BASE_PATH", "./knowledge-base")
     ollama_url = (base_url or os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")).rstrip("/")
+    valid_extensions = (".md", ".txt", ".pdf")
 
-    if not os.path.exists(target_dir):
-        logger.warning(f"Direktori knowledge base tidak ditemukan: {target_dir}")
-        return 0
+    target_files: list[str] = []
+    if file_path is not None:
+        if not os.path.isfile(file_path):
+            logger.warning(f"File knowledge base tidak ditemukan: {file_path}")
+            return 0
+        if not file_path.lower().endswith(valid_extensions):
+            logger.warning(f"Ekstensi file tidak didukung untuk knowledge base: {file_path}")
+            return 0
+        target_files.append(file_path)
+    else:
+        target_dir = kb_path or os.getenv("KNOWLEDGE_BASE_PATH", "./knowledge-base")
+        if not os.path.exists(target_dir):
+            logger.warning(f"Direktori knowledge base tidak ditemukan: {target_dir}")
+            return 0
+        for root, _, files in os.walk(target_dir):
+            for filename in sorted(files):
+                if filename.lower().endswith(valid_extensions):
+                    target_files.append(os.path.join(root, filename))
 
     vs = vector_store or VectorStore(index_name=index_name)
     logger.info(f"Memastikan index '{index_name}' siap pada vector store...")
     vs.ensure_index(index_name=index_name)
 
-    valid_extensions = (".md", ".txt", ".pdf")
+    from app.chunking import split_markdown_sections, chunk_to_metadata
+
     ingested_count = 0
 
-    for root, _, files in os.walk(target_dir):
-        for filename in sorted(files):
-            if not filename.lower().endswith(valid_extensions):
+    for current_file_path in target_files:
+        filename = os.path.basename(current_file_path)
+        doc_id = os.path.splitext(filename)[0]
+
+        try:
+            logger.info(f"Mengekstrak teks dari: {filename}")
+            content = extract_text(current_file_path).strip()
+            if not content:
+                logger.warning(f"File {filename} kosong, dilewati.")
+                if errors is not None:
+                    errors.append({"file": filename, "reason": "Isi file kosong setelah ekstraksi teks"})
                 continue
 
-            file_path = os.path.join(root, filename)
-            doc_id = os.path.splitext(filename)[0]
+            chunks = split_markdown_sections(content, filename)
+            if not chunks:
+                # Fallback untuk file .txt/.pdf atau .md tanpa heading ## / ###
+                wrapped = f"## {doc_id}\n\n## Isi Dokumen\n\n{content}"
+                chunks = split_markdown_sections(wrapped, filename)
 
-            try:
-                logger.info(f"Mengekstrak teks dari: {filename}")
-                content = extract_text(file_path).strip()
-                if not content:
-                    logger.warning(f"File {filename} kosong, dilewati.")
-                    continue
-
-                from app.chunking import split_markdown_sections, chunk_to_metadata
-
-                chunks = split_markdown_sections(content, filename)
-                logger.info(f"Membuat {len(chunks)} chunk dari {filename}...")
-                for chunk in chunks:
+            logger.info(f"Membuat {len(chunks)} chunk dari {filename}...")
+            for chunk in chunks:
+                try:
                     logger.info(f"Membuat embedding chunk {chunk.chunk_id} via Ollama ({embed_model})...")
                     embedding = embed_text(chunk.text, base_url=ollama_url, model=embed_model)
 
@@ -85,13 +105,19 @@ def ingest_knowledge_base(
                         doc_id=chunk.chunk_id,
                         text=chunk.text,
                         embedding=embedding,
-                        metadata=chunk_to_metadata(chunk, filename, file_path),
+                        metadata=chunk_to_metadata(chunk, filename, current_file_path),
                     )
                     ingested_count += 1
-                logger.info(f"Berhasil mengindeks {filename} ({len(chunks)} chunk, id={doc_id})")
+                except Exception as chunk_err:
+                    logger.error(f"Gagal mengindeks chunk {chunk.chunk_id} dari {filename}: {chunk_err}")
+                    if errors is not None:
+                        errors.append({"chunk_id": chunk.chunk_id, "reason": str(chunk_err)})
+            logger.info(f"Berhasil mengindeks {filename} ({len(chunks)} chunk, id={doc_id})")
 
-            except Exception as e:
-                logger.error(f"Gagal memproses {filename}: {e}")
+        except Exception as e:
+            logger.error(f"Gagal memproses {filename}: {e}")
+            if errors is not None:
+                errors.append({"file": filename, "reason": str(e)})
 
     logger.info(f"Selesai! Total dokumen diindeks: {ingested_count}")
     return ingested_count

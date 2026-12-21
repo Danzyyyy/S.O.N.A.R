@@ -1,0 +1,1271 @@
+{
+  "generated_at_utc": "2026-12-07T14:38:43.948399+00:00",
+  "testset_size": 12,
+  "k": 3,
+  "baseline": {
+    "label": "vector",
+    "n": 12,
+    "k": 3,
+    "precision@3": 0.305,
+    "hit_rate@3": 0.75,
+    "mrr": 0.569,
+    "rows": [
+      {
+        "q": 1,
+        "question": "Kapan sebuah insiden diklasifikasikan sebagai Level 3 (Critical)?",
+        "precision@3": 0.333,
+        "hit_rate@3": 1.0,
+        "reciprocal_rank": 1.0,
+        "retrieved_ids": [
+          "sop-investigasi-insiden--10",
+          "sop-investigasi-insiden--04",
+          "sop-penanganan-keluhan-aplikasi--01"
+        ],
+        "relevant_positions": [
+          1
+        ]
+      },
+      {
+        "q": 2,
+        "question": "Apa yang harus dilakukan sistem jika bukti komentar belum mencukupi untuk menarik kesimpulan akar masalah?",
+        "precision@3": 0.0,
+        "hit_rate@3": 0.0,
+        "reciprocal_rank": 0.0,
+        "retrieved_ids": [
+          "sop-investigasi-insiden--04",
+          "sop-penanganan-insiden-qris--06",
+          "sop-investigasi-insiden--10"
+        ],
+        "relevant_positions": []
+      },
+      {
+        "q": 3,
+        "question": "Kapan status krisis dinyatakan Selesai (Closed)?",
+        "precision@3": 0.0,
+        "hit_rate@3": 0.0,
+        "reciprocal_rank": 0.0,
+        "retrieved_ids": [
+          "sop-penanganan-insiden-qris--01",
+          "sop-penanganan-keluhan-aplikasi--06",
+          "sop-investigasi-insiden--10"
+        ],
+        "relevant_positions": []
+      },
+      {
+        "q": 4,
+        "question": "Berapa ambang lonjakan komplain yang memicu ingesti ad-hoc?",
+        "precision@3": 0.0,
+        "hit_rate@3": 0.0,
+        "reciprocal_rank": 0.0,
+        "retrieved_ids": [
+          "sop-penanganan-insiden-qris--01",
+          "sop-investigasi-insiden--04",
+          "sop-investigasi-insiden--01"
+        ],
+        "relevant_positions": []
+      },
+      {
+        "q": 5,
+        "question": "Kapan insiden transaksi QRIS diklasifikasikan sebagai insiden prioritas tinggi berdasarkan tingkat kegagalan?",
+        "precision@3": 0.333,
+        "hit_rate@3": 1.0,
+        "reciprocal_rank": 0.5,
+        "retrieved_ids": [
+          "sop-penanganan-insiden-qris--01",
+          "sop-penanganan-insiden-qris--02",
+          "sop-penanganan-insiden-qris--05"
+        ],
+        "relevant_positions": [
+          2
+        ]
+      },
+      {
+        "q": 6,
+        "question": "Berapa SLA auto-reversal untuk transaksi QRIS berstatus indeterminate?",
+        "precision@3": 0.333,
+        "hit_rate@3": 1.0,
+        "reciprocal_rank": 1.0,
+        "retrieved_ids": [
+          "sop-penanganan-insiden-qris--04",
+          "sop-penanganan-insiden-qris--06",
+          "sop-penanganan-insiden-qris--02"
+        ],
+        "relevant_positions": [
+          1
+        ]
+      },
+      {
+        "q": 7,
+        "question": "Apa saja yang diperiksa saat diagnosis akar masalah QRIS timeout?",
+        "precision@3": 0.333,
+        "hit_rate@3": 1.0,
+        "reciprocal_rank": 0.333,
+        "retrieved_ids": [
+          "sop-penanganan-insiden-qris--01",
+          "sop-penanganan-insiden-qris--02",
+          "sop-penanganan-insiden-qris--03"
+        ],
+        "relevant_positions": [
+          3
+        ]
+      },
+      {
+        "q": 8,
+        "question": "Berapa SLA rilis holding statement PR saat insiden QRIS terdeteksi?",
+        "precision@3": 0.667,
+        "hit_rate@3": 1.0,
+        "reciprocal_rank": 1.0,
+        "retrieved_ids": [
+          "sop-penanganan-insiden-qris--06",
+          "sop-penanganan-insiden-qris--01",
+          "sop-penanganan-insiden-qris--05"
+        ],
+        "relevant_positions": [
+          1,
+          3
+        ]
+      },
+      {
+        "q": 9,
+        "question": "Kapan investigasi bug v2.4 dipicu berdasarkan rating harian di Google Play Store?",
+        "precision@3": 0.667,
+        "hit_rate@3": 1.0,
+        "reciprocal_rank": 1.0,
+        "retrieved_ids": [
+          "sop-penanganan-keluhan-aplikasi--01",
+          "sop-penanganan-keluhan-aplikasi--02",
+          "sop-penanganan-keluhan-aplikasi--03"
+        ],
+        "relevant_positions": [
+          1,
+          2
+        ]
+      },
+      {
+        "q": 10,
+        "question": "Berapa batas crash-free users yang memicu investigasi bug aplikasi?",
+        "precision@3": 0.333,
+        "hit_rate@3": 1.0,
+        "reciprocal_rank": 1.0,
+        "retrieved_ids": [
+          "sop-penanganan-keluhan-aplikasi--02",
+          "sop-penanganan-keluhan-aplikasi--01",
+          "sop-penanganan-keluhan-aplikasi--04"
+        ],
+        "relevant_positions": [
+          1
+        ]
+      },
+      {
+        "q": 11,
+        "question": "Apa yang harus dilakukan tim mobile engineer jika bug mematikan fungsi utama aplikasi?",
+        "precision@3": 0.333,
+        "hit_rate@3": 1.0,
+        "reciprocal_rank": 0.5,
+        "retrieved_ids": [
+          "sop-penanganan-keluhan-aplikasi--01",
+          "sop-penanganan-keluhan-aplikasi--04",
+          "sop-penanganan-keluhan-aplikasi--03"
+        ],
+        "relevant_positions": [
+          2
+        ]
+      },
+      {
+        "q": 12,
+        "question": "Apa mitigasi sementara yang disarankan ke pengguna yang mengalami kendala pasca update v2.4?",
+        "precision@3": 0.333,
+        "hit_rate@3": 1.0,
+        "reciprocal_rank": 0.5,
+        "retrieved_ids": [
+          "sop-penanganan-keluhan-aplikasi--04",
+          "sop-penanganan-keluhan-aplikasi--05",
+          "sop-penanganan-keluhan-aplikasi--01"
+        ],
+        "relevant_positions": [
+          2
+        ]
+      }
+    ]
+  },
+  "methods": {
+    "vector": {
+      "label": "vector",
+      "n": 12,
+      "k": 3,
+      "precision@3": 0.305,
+      "hit_rate@3": 0.75,
+      "mrr": 0.569,
+      "rows": [
+        {
+          "q": 1,
+          "question": "Kapan sebuah insiden diklasifikasikan sebagai Level 3 (Critical)?",
+          "precision@3": 0.333,
+          "hit_rate@3": 1.0,
+          "reciprocal_rank": 1.0,
+          "retrieved_ids": [
+            "sop-investigasi-insiden--10",
+            "sop-investigasi-insiden--04",
+            "sop-penanganan-keluhan-aplikasi--01"
+          ],
+          "relevant_positions": [
+            1
+          ]
+        },
+        {
+          "q": 2,
+          "question": "Apa yang harus dilakukan sistem jika bukti komentar belum mencukupi untuk menarik kesimpulan akar masalah?",
+          "precision@3": 0.0,
+          "hit_rate@3": 0.0,
+          "reciprocal_rank": 0.0,
+          "retrieved_ids": [
+            "sop-investigasi-insiden--04",
+            "sop-penanganan-insiden-qris--06",
+            "sop-investigasi-insiden--10"
+          ],
+          "relevant_positions": []
+        },
+        {
+          "q": 3,
+          "question": "Kapan status krisis dinyatakan Selesai (Closed)?",
+          "precision@3": 0.0,
+          "hit_rate@3": 0.0,
+          "reciprocal_rank": 0.0,
+          "retrieved_ids": [
+            "sop-penanganan-insiden-qris--01",
+            "sop-penanganan-keluhan-aplikasi--06",
+            "sop-investigasi-insiden--10"
+          ],
+          "relevant_positions": []
+        },
+        {
+          "q": 4,
+          "question": "Berapa ambang lonjakan komplain yang memicu ingesti ad-hoc?",
+          "precision@3": 0.0,
+          "hit_rate@3": 0.0,
+          "reciprocal_rank": 0.0,
+          "retrieved_ids": [
+            "sop-penanganan-insiden-qris--01",
+            "sop-investigasi-insiden--04",
+            "sop-investigasi-insiden--01"
+          ],
+          "relevant_positions": []
+        },
+        {
+          "q": 5,
+          "question": "Kapan insiden transaksi QRIS diklasifikasikan sebagai insiden prioritas tinggi berdasarkan tingkat kegagalan?",
+          "precision@3": 0.333,
+          "hit_rate@3": 1.0,
+          "reciprocal_rank": 0.5,
+          "retrieved_ids": [
+            "sop-penanganan-insiden-qris--01",
+            "sop-penanganan-insiden-qris--02",
+            "sop-penanganan-insiden-qris--05"
+          ],
+          "relevant_positions": [
+            2
+          ]
+        },
+        {
+          "q": 6,
+          "question": "Berapa SLA auto-reversal untuk transaksi QRIS berstatus indeterminate?",
+          "precision@3": 0.333,
+          "hit_rate@3": 1.0,
+          "reciprocal_rank": 1.0,
+          "retrieved_ids": [
+            "sop-penanganan-insiden-qris--04",
+            "sop-penanganan-insiden-qris--06",
+            "sop-penanganan-insiden-qris--02"
+          ],
+          "relevant_positions": [
+            1
+          ]
+        },
+        {
+          "q": 7,
+          "question": "Apa saja yang diperiksa saat diagnosis akar masalah QRIS timeout?",
+          "precision@3": 0.333,
+          "hit_rate@3": 1.0,
+          "reciprocal_rank": 0.333,
+          "retrieved_ids": [
+            "sop-penanganan-insiden-qris--01",
+            "sop-penanganan-insiden-qris--02",
+            "sop-penanganan-insiden-qris--03"
+          ],
+          "relevant_positions": [
+            3
+          ]
+        },
+        {
+          "q": 8,
+          "question": "Berapa SLA rilis holding statement PR saat insiden QRIS terdeteksi?",
+          "precision@3": 0.667,
+          "hit_rate@3": 1.0,
+          "reciprocal_rank": 1.0,
+          "retrieved_ids": [
+            "sop-penanganan-insiden-qris--06",
+            "sop-penanganan-insiden-qris--01",
+            "sop-penanganan-insiden-qris--05"
+          ],
+          "relevant_positions": [
+            1,
+            3
+          ]
+        },
+        {
+          "q": 9,
+          "question": "Kapan investigasi bug v2.4 dipicu berdasarkan rating harian di Google Play Store?",
+          "precision@3": 0.667,
+          "hit_rate@3": 1.0,
+          "reciprocal_rank": 1.0,
+          "retrieved_ids": [
+            "sop-penanganan-keluhan-aplikasi--01",
+            "sop-penanganan-keluhan-aplikasi--02",
+            "sop-penanganan-keluhan-aplikasi--03"
+          ],
+          "relevant_positions": [
+            1,
+            2
+          ]
+        },
+        {
+          "q": 10,
+          "question": "Berapa batas crash-free users yang memicu investigasi bug aplikasi?",
+          "precision@3": 0.333,
+          "hit_rate@3": 1.0,
+          "reciprocal_rank": 1.0,
+          "retrieved_ids": [
+            "sop-penanganan-keluhan-aplikasi--02",
+            "sop-penanganan-keluhan-aplikasi--01",
+            "sop-penanganan-keluhan-aplikasi--04"
+          ],
+          "relevant_positions": [
+            1
+          ]
+        },
+        {
+          "q": 11,
+          "question": "Apa yang harus dilakukan tim mobile engineer jika bug mematikan fungsi utama aplikasi?",
+          "precision@3": 0.333,
+          "hit_rate@3": 1.0,
+          "reciprocal_rank": 0.5,
+          "retrieved_ids": [
+            "sop-penanganan-keluhan-aplikasi--01",
+            "sop-penanganan-keluhan-aplikasi--04",
+            "sop-penanganan-keluhan-aplikasi--03"
+          ],
+          "relevant_positions": [
+            2
+          ]
+        },
+        {
+          "q": 12,
+          "question": "Apa mitigasi sementara yang disarankan ke pengguna yang mengalami kendala pasca update v2.4?",
+          "precision@3": 0.333,
+          "hit_rate@3": 1.0,
+          "reciprocal_rank": 0.5,
+          "retrieved_ids": [
+            "sop-penanganan-keluhan-aplikasi--04",
+            "sop-penanganan-keluhan-aplikasi--05",
+            "sop-penanganan-keluhan-aplikasi--01"
+          ],
+          "relevant_positions": [
+            2
+          ]
+        }
+      ]
+    },
+    "bm25": {
+      "label": "bm25",
+      "n": 12,
+      "k": 3,
+      "precision@3": 0.389,
+      "hit_rate@3": 1.0,
+      "mrr": 0.958,
+      "rows": [
+        {
+          "q": 1,
+          "question": "Kapan sebuah insiden diklasifikasikan sebagai Level 3 (Critical)?",
+          "precision@3": 0.333,
+          "hit_rate@3": 1.0,
+          "reciprocal_rank": 0.5,
+          "retrieved_ids": [
+            "sop-penanganan-insiden-qris--02",
+            "sop-investigasi-insiden--10",
+            "sop-investigasi-insiden--14"
+          ],
+          "relevant_positions": [
+            2
+          ]
+        },
+        {
+          "q": 2,
+          "question": "Apa yang harus dilakukan sistem jika bukti komentar belum mencukupi untuk menarik kesimpulan akar masalah?",
+          "precision@3": 0.333,
+          "hit_rate@3": 1.0,
+          "reciprocal_rank": 1.0,
+          "retrieved_ids": [
+            "sop-investigasi-insiden--09",
+            "sop-penanganan-insiden-qris--03",
+            "sop-investigasi-insiden--04"
+          ],
+          "relevant_positions": [
+            1
+          ]
+        },
+        {
+          "q": 3,
+          "question": "Kapan status krisis dinyatakan Selesai (Closed)?",
+          "precision@3": 0.333,
+          "hit_rate@3": 1.0,
+          "reciprocal_rank": 1.0,
+          "retrieved_ids": [
+            "sop-investigasi-insiden--12",
+            "sop-investigasi-insiden--01",
+            "sop-investigasi-insiden--10"
+          ],
+          "relevant_positions": [
+            1
+          ]
+        },
+        {
+          "q": 4,
+          "question": "Berapa ambang lonjakan komplain yang memicu ingesti ad-hoc?",
+          "precision@3": 0.333,
+          "hit_rate@3": 1.0,
+          "reciprocal_rank": 1.0,
+          "retrieved_ids": [
+            "sop-investigasi-insiden--07",
+            "sop-penanganan-keluhan-aplikasi--01",
+            "sop-penanganan-insiden-qris--05"
+          ],
+          "relevant_positions": [
+            1
+          ]
+        },
+        {
+          "q": 5,
+          "question": "Kapan insiden transaksi QRIS diklasifikasikan sebagai insiden prioritas tinggi berdasarkan tingkat kegagalan?",
+          "precision@3": 0.333,
+          "hit_rate@3": 1.0,
+          "reciprocal_rank": 1.0,
+          "retrieved_ids": [
+            "sop-penanganan-insiden-qris--02",
+            "sop-penanganan-insiden-qris--01",
+            "sop-penanganan-insiden-qris--05"
+          ],
+          "relevant_positions": [
+            1
+          ]
+        },
+        {
+          "q": 6,
+          "question": "Berapa SLA auto-reversal untuk transaksi QRIS berstatus indeterminate?",
+          "precision@3": 0.333,
+          "hit_rate@3": 1.0,
+          "reciprocal_rank": 1.0,
+          "retrieved_ids": [
+            "sop-penanganan-insiden-qris--04",
+            "sop-investigasi-insiden--08",
+            "sop-penanganan-insiden-qris--06"
+          ],
+          "relevant_positions": [
+            1
+          ]
+        },
+        {
+          "q": 7,
+          "question": "Apa saja yang diperiksa saat diagnosis akar masalah QRIS timeout?",
+          "precision@3": 0.333,
+          "hit_rate@3": 1.0,
+          "reciprocal_rank": 1.0,
+          "retrieved_ids": [
+            "sop-penanganan-insiden-qris--03",
+            "sop-investigasi-insiden--08",
+            "sop-penanganan-insiden-qris--01"
+          ],
+          "relevant_positions": [
+            1
+          ]
+        },
+        {
+          "q": 8,
+          "question": "Berapa SLA rilis holding statement PR saat insiden QRIS terdeteksi?",
+          "precision@3": 0.667,
+          "hit_rate@3": 1.0,
+          "reciprocal_rank": 1.0,
+          "retrieved_ids": [
+            "sop-penanganan-insiden-qris--05",
+            "sop-penanganan-insiden-qris--06",
+            "sop-investigasi-insiden--10"
+          ],
+          "relevant_positions": [
+            1,
+            2
+          ]
+        },
+        {
+          "q": 9,
+          "question": "Kapan investigasi bug v2.4 dipicu berdasarkan rating harian di Google Play Store?",
+          "precision@3": 0.667,
+          "hit_rate@3": 1.0,
+          "reciprocal_rank": 1.0,
+          "retrieved_ids": [
+            "sop-penanganan-keluhan-aplikasi--02",
+            "sop-penanganan-keluhan-aplikasi--01",
+            "sop-penanganan-keluhan-aplikasi--03"
+          ],
+          "relevant_positions": [
+            1,
+            2
+          ]
+        },
+        {
+          "q": 10,
+          "question": "Berapa batas crash-free users yang memicu investigasi bug aplikasi?",
+          "precision@3": 0.333,
+          "hit_rate@3": 1.0,
+          "reciprocal_rank": 1.0,
+          "retrieved_ids": [
+            "sop-penanganan-keluhan-aplikasi--02",
+            "sop-penanganan-keluhan-aplikasi--01",
+            "sop-penanganan-keluhan-aplikasi--04"
+          ],
+          "relevant_positions": [
+            1
+          ]
+        },
+        {
+          "q": 11,
+          "question": "Apa yang harus dilakukan tim mobile engineer jika bug mematikan fungsi utama aplikasi?",
+          "precision@3": 0.333,
+          "hit_rate@3": 1.0,
+          "reciprocal_rank": 1.0,
+          "retrieved_ids": [
+            "sop-penanganan-keluhan-aplikasi--04",
+            "sop-investigasi-insiden--05",
+            "sop-investigasi-insiden--07"
+          ],
+          "relevant_positions": [
+            1
+          ]
+        },
+        {
+          "q": 12,
+          "question": "Apa mitigasi sementara yang disarankan ke pengguna yang mengalami kendala pasca update v2.4?",
+          "precision@3": 0.333,
+          "hit_rate@3": 1.0,
+          "reciprocal_rank": 1.0,
+          "retrieved_ids": [
+            "sop-penanganan-keluhan-aplikasi--05",
+            "sop-penanganan-keluhan-aplikasi--04",
+            "sop-investigasi-insiden--08"
+          ],
+          "relevant_positions": [
+            1
+          ]
+        }
+      ]
+    },
+    "hybrid": {
+      "label": "hybrid",
+      "n": 12,
+      "k": 3,
+      "precision@3": 0.417,
+      "hit_rate@3": 1.0,
+      "mrr": 0.903,
+      "rows": [
+        {
+          "q": 1,
+          "question": "Kapan sebuah insiden diklasifikasikan sebagai Level 3 (Critical)?",
+          "precision@3": 0.333,
+          "hit_rate@3": 1.0,
+          "reciprocal_rank": 1.0,
+          "retrieved_ids": [
+            "sop-investigasi-insiden--10",
+            "sop-penanganan-insiden-qris--02",
+            "sop-investigasi-insiden--04"
+          ],
+          "relevant_positions": [
+            1
+          ]
+        },
+        {
+          "q": 2,
+          "question": "Apa yang harus dilakukan sistem jika bukti komentar belum mencukupi untuk menarik kesimpulan akar masalah?",
+          "precision@3": 0.333,
+          "hit_rate@3": 1.0,
+          "reciprocal_rank": 0.5,
+          "retrieved_ids": [
+            "sop-investigasi-insiden--04",
+            "sop-investigasi-insiden--09",
+            "sop-investigasi-insiden--13"
+          ],
+          "relevant_positions": [
+            2
+          ]
+        },
+        {
+          "q": 3,
+          "question": "Kapan status krisis dinyatakan Selesai (Closed)?",
+          "precision@3": 0.333,
+          "hit_rate@3": 1.0,
+          "reciprocal_rank": 0.333,
+          "retrieved_ids": [
+            "sop-penanganan-insiden-qris--01",
+            "sop-investigasi-insiden--10",
+            "sop-investigasi-insiden--12"
+          ],
+          "relevant_positions": [
+            3
+          ]
+        },
+        {
+          "q": 4,
+          "question": "Berapa ambang lonjakan komplain yang memicu ingesti ad-hoc?",
+          "precision@3": 0.333,
+          "hit_rate@3": 1.0,
+          "reciprocal_rank": 1.0,
+          "retrieved_ids": [
+            "sop-investigasi-insiden--07",
+            "sop-investigasi-insiden--09",
+            "sop-penanganan-keluhan-aplikasi--01"
+          ],
+          "relevant_positions": [
+            1
+          ]
+        },
+        {
+          "q": 5,
+          "question": "Kapan insiden transaksi QRIS diklasifikasikan sebagai insiden prioritas tinggi berdasarkan tingkat kegagalan?",
+          "precision@3": 0.333,
+          "hit_rate@3": 1.0,
+          "reciprocal_rank": 1.0,
+          "retrieved_ids": [
+            "sop-penanganan-insiden-qris--02",
+            "sop-penanganan-insiden-qris--01",
+            "sop-penanganan-insiden-qris--05"
+          ],
+          "relevant_positions": [
+            1
+          ]
+        },
+        {
+          "q": 6,
+          "question": "Berapa SLA auto-reversal untuk transaksi QRIS berstatus indeterminate?",
+          "precision@3": 0.333,
+          "hit_rate@3": 1.0,
+          "reciprocal_rank": 1.0,
+          "retrieved_ids": [
+            "sop-penanganan-insiden-qris--04",
+            "sop-penanganan-insiden-qris--06",
+            "sop-penanganan-insiden-qris--02"
+          ],
+          "relevant_positions": [
+            1
+          ]
+        },
+        {
+          "q": 7,
+          "question": "Apa saja yang diperiksa saat diagnosis akar masalah QRIS timeout?",
+          "precision@3": 0.333,
+          "hit_rate@3": 1.0,
+          "reciprocal_rank": 1.0,
+          "retrieved_ids": [
+            "sop-penanganan-insiden-qris--03",
+            "sop-penanganan-insiden-qris--01",
+            "sop-penanganan-insiden-qris--02"
+          ],
+          "relevant_positions": [
+            1
+          ]
+        },
+        {
+          "q": 8,
+          "question": "Berapa SLA rilis holding statement PR saat insiden QRIS terdeteksi?",
+          "precision@3": 0.667,
+          "hit_rate@3": 1.0,
+          "reciprocal_rank": 1.0,
+          "retrieved_ids": [
+            "sop-penanganan-insiden-qris--06",
+            "sop-penanganan-insiden-qris--05",
+            "sop-penanganan-insiden-qris--02"
+          ],
+          "relevant_positions": [
+            1,
+            2
+          ]
+        },
+        {
+          "q": 9,
+          "question": "Kapan investigasi bug v2.4 dipicu berdasarkan rating harian di Google Play Store?",
+          "precision@3": 0.667,
+          "hit_rate@3": 1.0,
+          "reciprocal_rank": 1.0,
+          "retrieved_ids": [
+            "sop-penanganan-keluhan-aplikasi--02",
+            "sop-penanganan-keluhan-aplikasi--01",
+            "sop-penanganan-keluhan-aplikasi--03"
+          ],
+          "relevant_positions": [
+            1,
+            2
+          ]
+        },
+        {
+          "q": 10,
+          "question": "Berapa batas crash-free users yang memicu investigasi bug aplikasi?",
+          "precision@3": 0.333,
+          "hit_rate@3": 1.0,
+          "reciprocal_rank": 1.0,
+          "retrieved_ids": [
+            "sop-penanganan-keluhan-aplikasi--02",
+            "sop-penanganan-keluhan-aplikasi--01",
+            "sop-penanganan-keluhan-aplikasi--04"
+          ],
+          "relevant_positions": [
+            1
+          ]
+        },
+        {
+          "q": 11,
+          "question": "Apa yang harus dilakukan tim mobile engineer jika bug mematikan fungsi utama aplikasi?",
+          "precision@3": 0.667,
+          "hit_rate@3": 1.0,
+          "reciprocal_rank": 1.0,
+          "retrieved_ids": [
+            "sop-penanganan-keluhan-aplikasi--04",
+            "sop-investigasi-insiden--05",
+            "sop-penanganan-keluhan-aplikasi--05"
+          ],
+          "relevant_positions": [
+            1,
+            3
+          ]
+        },
+        {
+          "q": 12,
+          "question": "Apa mitigasi sementara yang disarankan ke pengguna yang mengalami kendala pasca update v2.4?",
+          "precision@3": 0.333,
+          "hit_rate@3": 1.0,
+          "reciprocal_rank": 1.0,
+          "retrieved_ids": [
+            "sop-penanganan-keluhan-aplikasi--05",
+            "sop-penanganan-keluhan-aplikasi--04",
+            "sop-penanganan-keluhan-aplikasi--01"
+          ],
+          "relevant_positions": [
+            1
+          ]
+        }
+      ]
+    },
+    "hybrid+rerank": {
+      "label": "hybrid+rerank",
+      "n": 12,
+      "k": 3,
+      "precision@3": 0.472,
+      "hit_rate@3": 1.0,
+      "mrr": 0.958,
+      "rows": [
+        {
+          "q": 1,
+          "question": "Kapan sebuah insiden diklasifikasikan sebagai Level 3 (Critical)?",
+          "precision@3": 0.333,
+          "hit_rate@3": 1.0,
+          "reciprocal_rank": 1.0,
+          "retrieved_ids": [
+            "sop-investigasi-insiden--10",
+            "sop-investigasi-insiden--06",
+            "sop-investigasi-insiden--14"
+          ],
+          "relevant_positions": [
+            1
+          ]
+        },
+        {
+          "q": 2,
+          "question": "Apa yang harus dilakukan sistem jika bukti komentar belum mencukupi untuk menarik kesimpulan akar masalah?",
+          "precision@3": 0.333,
+          "hit_rate@3": 1.0,
+          "reciprocal_rank": 1.0,
+          "retrieved_ids": [
+            "sop-investigasi-insiden--09",
+            "sop-investigasi-insiden--06",
+            "sop-investigasi-insiden--14"
+          ],
+          "relevant_positions": [
+            1
+          ]
+        },
+        {
+          "q": 3,
+          "question": "Kapan status krisis dinyatakan Selesai (Closed)?",
+          "precision@3": 0.333,
+          "hit_rate@3": 1.0,
+          "reciprocal_rank": 1.0,
+          "retrieved_ids": [
+            "sop-investigasi-insiden--12",
+            "sop-penanganan-insiden-qris--06",
+            "sop-penanganan-insiden-qris--01"
+          ],
+          "relevant_positions": [
+            1
+          ]
+        },
+        {
+          "q": 4,
+          "question": "Berapa ambang lonjakan komplain yang memicu ingesti ad-hoc?",
+          "precision@3": 0.333,
+          "hit_rate@3": 1.0,
+          "reciprocal_rank": 1.0,
+          "retrieved_ids": [
+            "sop-investigasi-insiden--07",
+            "sop-investigasi-insiden--06",
+            "sop-penanganan-keluhan-aplikasi--01"
+          ],
+          "relevant_positions": [
+            1
+          ]
+        },
+        {
+          "q": 5,
+          "question": "Kapan insiden transaksi QRIS diklasifikasikan sebagai insiden prioritas tinggi berdasarkan tingkat kegagalan?",
+          "precision@3": 0.333,
+          "hit_rate@3": 1.0,
+          "reciprocal_rank": 1.0,
+          "retrieved_ids": [
+            "sop-penanganan-insiden-qris--02",
+            "sop-investigasi-insiden--10",
+            "sop-penanganan-insiden-qris--01"
+          ],
+          "relevant_positions": [
+            1
+          ]
+        },
+        {
+          "q": 6,
+          "question": "Berapa SLA auto-reversal untuk transaksi QRIS berstatus indeterminate?",
+          "precision@3": 0.333,
+          "hit_rate@3": 1.0,
+          "reciprocal_rank": 1.0,
+          "retrieved_ids": [
+            "sop-penanganan-insiden-qris--04",
+            "sop-investigasi-insiden--10",
+            "sop-penanganan-insiden-qris--06"
+          ],
+          "relevant_positions": [
+            1
+          ]
+        },
+        {
+          "q": 7,
+          "question": "Apa saja yang diperiksa saat diagnosis akar masalah QRIS timeout?",
+          "precision@3": 0.333,
+          "hit_rate@3": 1.0,
+          "reciprocal_rank": 1.0,
+          "retrieved_ids": [
+            "sop-penanganan-insiden-qris--03",
+            "sop-investigasi-insiden--08",
+            "sop-penanganan-insiden-qris--01"
+          ],
+          "relevant_positions": [
+            1
+          ]
+        },
+        {
+          "q": 8,
+          "question": "Berapa SLA rilis holding statement PR saat insiden QRIS terdeteksi?",
+          "precision@3": 0.667,
+          "hit_rate@3": 1.0,
+          "reciprocal_rank": 0.5,
+          "retrieved_ids": [
+            "sop-investigasi-insiden--10",
+            "sop-penanganan-insiden-qris--06",
+            "sop-penanganan-insiden-qris--05"
+          ],
+          "relevant_positions": [
+            2,
+            3
+          ]
+        },
+        {
+          "q": 9,
+          "question": "Kapan investigasi bug v2.4 dipicu berdasarkan rating harian di Google Play Store?",
+          "precision@3": 1.0,
+          "hit_rate@3": 1.0,
+          "reciprocal_rank": 1.0,
+          "retrieved_ids": [
+            "sop-penanganan-keluhan-aplikasi--02",
+            "sop-investigasi-insiden--08",
+            "sop-penanganan-keluhan-aplikasi--01"
+          ],
+          "relevant_positions": [
+            1,
+            2,
+            3
+          ]
+        },
+        {
+          "q": 10,
+          "question": "Berapa batas crash-free users yang memicu investigasi bug aplikasi?",
+          "precision@3": 0.333,
+          "hit_rate@3": 1.0,
+          "reciprocal_rank": 1.0,
+          "retrieved_ids": [
+            "sop-penanganan-keluhan-aplikasi--02",
+            "sop-penanganan-keluhan-aplikasi--06",
+            "sop-penanganan-keluhan-aplikasi--01"
+          ],
+          "relevant_positions": [
+            1
+          ]
+        },
+        {
+          "q": 11,
+          "question": "Apa yang harus dilakukan tim mobile engineer jika bug mematikan fungsi utama aplikasi?",
+          "precision@3": 1.0,
+          "hit_rate@3": 1.0,
+          "reciprocal_rank": 1.0,
+          "retrieved_ids": [
+            "sop-penanganan-keluhan-aplikasi--04",
+            "sop-penanganan-keluhan-aplikasi--05",
+            "sop-investigasi-insiden--11"
+          ],
+          "relevant_positions": [
+            1,
+            2,
+            3
+          ]
+        },
+        {
+          "q": 12,
+          "question": "Apa mitigasi sementara yang disarankan ke pengguna yang mengalami kendala pasca update v2.4?",
+          "precision@3": 0.333,
+          "hit_rate@3": 1.0,
+          "reciprocal_rank": 1.0,
+          "retrieved_ids": [
+            "sop-penanganan-keluhan-aplikasi--05",
+            "sop-investigasi-insiden--08",
+            "sop-investigasi-insiden--10"
+          ],
+          "relevant_positions": [
+            1
+          ]
+        }
+      ]
+    },
+    "vector+rerank": {
+      "label": "vector+rerank",
+      "n": 12,
+      "k": 3,
+      "precision@3": 0.472,
+      "hit_rate@3": 1.0,
+      "mrr": 0.958,
+      "rows": [
+        {
+          "q": 1,
+          "question": "Kapan sebuah insiden diklasifikasikan sebagai Level 3 (Critical)?",
+          "precision@3": 0.333,
+          "hit_rate@3": 1.0,
+          "reciprocal_rank": 1.0,
+          "retrieved_ids": [
+            "sop-investigasi-insiden--10",
+            "sop-investigasi-insiden--14",
+            "sop-penanganan-keluhan-aplikasi--06"
+          ],
+          "relevant_positions": [
+            1
+          ]
+        },
+        {
+          "q": 2,
+          "question": "Apa yang harus dilakukan sistem jika bukti komentar belum mencukupi untuk menarik kesimpulan akar masalah?",
+          "precision@3": 0.333,
+          "hit_rate@3": 1.0,
+          "reciprocal_rank": 1.0,
+          "retrieved_ids": [
+            "sop-investigasi-insiden--09",
+            "sop-investigasi-insiden--14",
+            "sop-investigasi-insiden--11"
+          ],
+          "relevant_positions": [
+            1
+          ]
+        },
+        {
+          "q": 3,
+          "question": "Kapan status krisis dinyatakan Selesai (Closed)?",
+          "precision@3": 0.333,
+          "hit_rate@3": 1.0,
+          "reciprocal_rank": 1.0,
+          "retrieved_ids": [
+            "sop-investigasi-insiden--12",
+            "sop-penanganan-insiden-qris--06",
+            "sop-penanganan-insiden-qris--01"
+          ],
+          "relevant_positions": [
+            1
+          ]
+        },
+        {
+          "q": 4,
+          "question": "Berapa ambang lonjakan komplain yang memicu ingesti ad-hoc?",
+          "precision@3": 0.333,
+          "hit_rate@3": 1.0,
+          "reciprocal_rank": 1.0,
+          "retrieved_ids": [
+            "sop-investigasi-insiden--07",
+            "sop-investigasi-insiden--10",
+            "sop-penanganan-keluhan-aplikasi--01"
+          ],
+          "relevant_positions": [
+            1
+          ]
+        },
+        {
+          "q": 5,
+          "question": "Kapan insiden transaksi QRIS diklasifikasikan sebagai insiden prioritas tinggi berdasarkan tingkat kegagalan?",
+          "precision@3": 0.333,
+          "hit_rate@3": 1.0,
+          "reciprocal_rank": 1.0,
+          "retrieved_ids": [
+            "sop-penanganan-insiden-qris--02",
+            "sop-investigasi-insiden--10",
+            "sop-penanganan-insiden-qris--01"
+          ],
+          "relevant_positions": [
+            1
+          ]
+        },
+        {
+          "q": 6,
+          "question": "Berapa SLA auto-reversal untuk transaksi QRIS berstatus indeterminate?",
+          "precision@3": 0.333,
+          "hit_rate@3": 1.0,
+          "reciprocal_rank": 1.0,
+          "retrieved_ids": [
+            "sop-penanganan-insiden-qris--04",
+            "sop-investigasi-insiden--10",
+            "sop-penanganan-insiden-qris--06"
+          ],
+          "relevant_positions": [
+            1
+          ]
+        },
+        {
+          "q": 7,
+          "question": "Apa saja yang diperiksa saat diagnosis akar masalah QRIS timeout?",
+          "precision@3": 0.333,
+          "hit_rate@3": 1.0,
+          "reciprocal_rank": 1.0,
+          "retrieved_ids": [
+            "sop-penanganan-insiden-qris--03",
+            "sop-penanganan-insiden-qris--01",
+            "sop-investigasi-insiden--10"
+          ],
+          "relevant_positions": [
+            1
+          ]
+        },
+        {
+          "q": 8,
+          "question": "Berapa SLA rilis holding statement PR saat insiden QRIS terdeteksi?",
+          "precision@3": 0.667,
+          "hit_rate@3": 1.0,
+          "reciprocal_rank": 0.5,
+          "retrieved_ids": [
+            "sop-investigasi-insiden--10",
+            "sop-penanganan-insiden-qris--06",
+            "sop-penanganan-insiden-qris--05"
+          ],
+          "relevant_positions": [
+            2,
+            3
+          ]
+        },
+        {
+          "q": 9,
+          "question": "Kapan investigasi bug v2.4 dipicu berdasarkan rating harian di Google Play Store?",
+          "precision@3": 1.0,
+          "hit_rate@3": 1.0,
+          "reciprocal_rank": 1.0,
+          "retrieved_ids": [
+            "sop-penanganan-keluhan-aplikasi--02",
+            "sop-investigasi-insiden--08",
+            "sop-penanganan-keluhan-aplikasi--01"
+          ],
+          "relevant_positions": [
+            1,
+            2,
+            3
+          ]
+        },
+        {
+          "q": 10,
+          "question": "Berapa batas crash-free users yang memicu investigasi bug aplikasi?",
+          "precision@3": 0.333,
+          "hit_rate@3": 1.0,
+          "reciprocal_rank": 1.0,
+          "retrieved_ids": [
+            "sop-penanganan-keluhan-aplikasi--02",
+            "sop-penanganan-keluhan-aplikasi--06",
+            "sop-penanganan-keluhan-aplikasi--01"
+          ],
+          "relevant_positions": [
+            1
+          ]
+        },
+        {
+          "q": 11,
+          "question": "Apa yang harus dilakukan tim mobile engineer jika bug mematikan fungsi utama aplikasi?",
+          "precision@3": 1.0,
+          "hit_rate@3": 1.0,
+          "reciprocal_rank": 1.0,
+          "retrieved_ids": [
+            "sop-penanganan-keluhan-aplikasi--04",
+            "sop-penanganan-keluhan-aplikasi--05",
+            "sop-investigasi-insiden--11"
+          ],
+          "relevant_positions": [
+            1,
+            2,
+            3
+          ]
+        },
+        {
+          "q": 12,
+          "question": "Apa mitigasi sementara yang disarankan ke pengguna yang mengalami kendala pasca update v2.4?",
+          "precision@3": 0.333,
+          "hit_rate@3": 1.0,
+          "reciprocal_rank": 1.0,
+          "retrieved_ids": [
+            "sop-penanganan-keluhan-aplikasi--05",
+            "sop-investigasi-insiden--08",
+            "sop-investigasi-insiden--10"
+          ],
+          "relevant_positions": [
+            1
+          ]
+        }
+      ]
+    }
+  },
+  "judge": {
+    "n": 12,
+    "n_judged": 12,
+    "n_none": 0,
+    "faithfulness_mean": 4.17,
+    "relevance_mean": 4.33,
+    "rows": [
+      {
+        "q": 1,
+        "question": "Kapan sebuah insiden diklasifikasikan sebagai Level 3 (Critical)?",
+        "answer": "Menurut SOP yang disebutkan, sebuah insiden diklasifikasikan sebagai Level 3 (Critical) ketika terdapat kondisi berikut:\n\n* Sentimen negatif > 50% atau volume komplain melonjak >100% dalam 1 jam.\n* Insiden layanan inti (misal: Transaksi QRIS gagal massal namun saldo terpotong).\n* Menjadi trending topic negatif di platform media sosial.\n\nDalam hal ini, insiden tersebut dianggap sangat parah dan memerlukan perhatian dan tindakan cepat untuk mengatasi masalahnya.",
+        "faithfulness": 4,
+        "relevance": 5,
+        "judge_raw": "FAITHFULNESS: 4\nRELEVANCE: 5",
+        "context_preview": "SOP pendukung:\n[source: sop-investigasi-insiden.md | skor 5.49]\nSOP: INVESTIGASI AKAR MASALAH SENTIMEN PUBLIK DAN MITIGASI INSIDEN MEDIA SOSIAL BERBASIS AGENTIC RAG (S.O.N.A.R) | Bagian: 6.4. FASE 4: KLASIFIKASI TINGKAT KRISIS (SEVERITY LEVEL)\n\nTim mengklasifikasikan insiden ke dalam salah satu tingkatan berikut berdasarkan luaran S.O.N.A.R:\n\n| Level Krisis | Kriteria & Indikator Sentimen | Tindakan & Waktu Tanggap (SLA) |\n| :---: | :--- | :--- |\n| **Level 1 (Low)** | • Sentimen negatif < 25% dari total volume harian.<br>• Keluhan bersifat sporadis, non-sistemik (bukan core service). | • Evaluasi rutin mingguan.<br>• Respon standar CS dalam SLA 2-4 jam.<br>• Pencatatan backlog perbaikan aplikasi. |\n| **Level 2 (Medium)** | • Sentimen negatif 25% - 50% dalam 3 jam terakhir.<br>• Bug pada fitur minor rilis v2.4 atau perlambatan respons CS. | • Penyelidikan teknis dalam SLA < 2 jam.<br>• Pemantauan intensif di antarmuka S.O.N.A.R per 30 menit.<br>• Penyiapan draft FAQ antisipatif untuk ti"
+      },
+      {
+        "q": 2,
+        "question": "Apa yang harus dilakukan sistem jika bukti komentar belum mencukupi untuk menarik kesimpulan akar masalah?",
+        "answer": "Menurut SOP yang disebutkan, jika bukti komentar media sosial belum mencukupi untuk menarik kesimpulan akar masalah, sistem harus menampilkan pesan standar berikut:\n\n> *\"Bukti komentar media sosial pada basis data belum mencukupi untuk menarik kesimpulan akar masalah. Silakan lakukan pembaruan data ingesti atau spesifikasikan rentang waktu kueri.\"*\n\nArtinya, sistem harus meminta pengguna untuk melakukan pembaruan data ingesti atau spesifikasikan rentang waktu kueri untuk mendapatkan bukti komentar yang lebih lengkap dan akurat.",
+        "faithfulness": 5,
+        "relevance": 5,
+        "judge_raw": "FAITHFULNESS: 5\nRELEVANCE: 5",
+        "context_preview": "SOP pendukung:\n[source: sop-investigasi-insiden.md | skor 18.21]\nSOP: INVESTIGASI AKAR MASALAH SENTIMEN PUBLIK DAN MITIGASI INSIDEN MEDIA SOSIAL BERBASIS AGENTIC RAG (S.O.N.A.R) | Bagian: 6.3. FASE 3: PENGAWALAN PROSES MULTI-AGENT & ANTI-HALUSINASI\n\nOperator wajib memantau indikator alur penalaran sistem:\n\n1. **Router Agent:**\n   - Memastikan kueri masuk ke kategori `\"VECTORSTORE\"` untuk analisis internal insiden.\n   - Jika sistem salah mendeteksi sebagai `\"DIRECT_CHAT\"` padahal membutuhkan data komplain, perbaiki format prompt kueri agar memuat kata kunci insiden.\n2. **Document Relevance Grader (Tahap Kritis Anti-Halusinasi):**\n   - Sistem memvalidasi apakah dokumen komentar yang terambil dari ChromaDB memiliki keterkaitan langsung dengan kueri.\n   - **Aturan Tegas:** Jika dokumen tidak memadai (`is_relevant: \"no\"`), sistem **dilarang menyimpulkan secara spekulatif**. Sistem wajib menampilkan pesan standar:\n     > *\"Bukti komentar media sosial pada basis data belum mencukupi untuk men"
+      },
+      {
+        "q": 3,
+        "question": "Kapan status krisis dinyatakan Selesai (Closed)?",
+        "answer": "Menurut SOP yang disebutkan, status krisis dinyatakan **Selesai (Closed)** apabila rasio sentimen netral/positif kembali berada di atas **80%** dan volume komplain baru kembali ke batas baseline normal.",
+        "faithfulness": 5,
+        "relevance": 5,
+        "judge_raw": "FAITHFULNESS: 5\nRELEVANCE: 5",
+        "context_preview": "SOP pendukung:\n[source: sop-investigasi-insiden.md | skor 10.91]\nSOP: INVESTIGASI AKAR MASALAH SENTIMEN PUBLIK DAN MITIGASI INSIDEN MEDIA SOSIAL BERBASIS AGENTIC RAG (S.O.N.A.R) | Bagian: 6.6. FASE 6: MONITORING PASCA-MITIGASI DAN PENUTUPAN INSIDEN\n\n1. **Tracking Pemulihan Sentimen:**\n   - Lakukan kueri berkala ke S.O.N.A.R setiap 30 menit pasca-rilis pernyataan resmi dan perbaikan teknis.\n   - Status krisis dinyatakan **Selesai (Closed)** apabila rasio sentimen netral/positif kembali berada di atas **80%** dan volume komplain baru kembali ke batas baseline normal.\n2. **Penyusunan Laporan Post-Mortem:**\n   - Export riwayat percakapan investigasi dari antarmuka S.O.N.A.R.\n   - Lengkapi formulir *Incident Post-Mortem Report* (Lampiran 1).\n3. **Audit Akurasi Model & Grounding:**\n   - Data Scientist dan ML Engineer melakukan review:\n     - Apakah kesimpulan Core Analyst akurat dan terbukti di lapangan?\n     - Apakah ada komentar slang baru yang gagal dipahami embedding? Jika ada, daftarkan"
+      },
+      {
+        "q": 4,
+        "question": "Berapa ambang lonjakan komplain yang memicu ingesti ad-hoc?",
+        "answer": "Tidak ada data insiden yang relevan di dokumen yang tersedia untuk menjawab pertanyaan tersebut.",
+        "faithfulness": 1,
+        "relevance": 1,
+        "judge_raw": "FAITHFULNESS: 1\nRELEVANCE: 1",
+        "context_preview": "SOP pendukung:\n[source: sop-investigasi-insiden.md | skor 8.48]\nSOP: INVESTIGASI AKAR MASALAH SENTIMEN PUBLIK DAN MITIGASI INSIDEN MEDIA SOSIAL BERBASIS AGENTIC RAG (S.O.N.A.R) | Bagian: 6.1. FASE 1: PERSIAPAN DATA DAN PEMELIHARAAN BASIS VEKTOR\n\n1. **Jadwal Ingesti:** Dilakukan secara berkala (harian untuk monitoring rutin) atau seketika (*ad-hoc*) saat terjadi insiden lonjakan keluhan (>30% peningkatan volume komplain dalam 1 jam).\n2. **Pembersihan & Pra-pemrosesan Data (Data Engineer):**\n   - Lakukan filtering karakter non-standar, duplikasi bot/spam, dan noise teks.\n   - Jalankan modul kamus normalisasi bahasa gaul/slang media sosial (contoh: *\"lemot\"* $\\rightarrow$ *\"lambat\"*, *\"error trs\"* $\\rightarrow$ *\"selalu gagal\"*).\n   - Jalankan fungsi Regex anonymizer untuk menghapus data sensitif (PII: nomor kartu, nama lengkap nasabah, nomor telepon).\n3. **Eksekusi Embedding & Metadata Tagging (ML & Data Engineer):**\n   - Format data ke dalam skema metadata standar:\n     ```json\n     {\n "
+      },
+      {
+        "q": 5,
+        "question": "Kapan insiden transaksi QRIS diklasifikasikan sebagai insiden prioritas tinggi berdasarkan tingkat kegagalan?",
+        "answer": "Berdasarkan SOP pendukung yang ada, insiden transaksi QRIS diklasifikasikan sebagai insiden prioritas tinggi apabila kegagalan transaksi QRIS melebihi 5% dari total volume transaksi per 15 menit.",
+        "faithfulness": 5,
+        "relevance": 5,
+        "judge_raw": "FAITHFULNESS: 5\nRELEVANCE: 5",
+        "context_preview": "SOP pendukung:\n[source: sop-penanganan-insiden-qris.md | skor 21.63]\nSOP: PENANGANAN DAN MITIGASI INSIDEN TRANSAKSI QRIS | Bagian: 2. Kriteria dan Indikator Insiden\n\nInsiden transaksi QRIS diklasifikasikan sebagai insiden prioritas tinggi apabila memenuhi salah satu indikator berikut:\n1. **Tingkat Kegagalan (Failure Rate):** Kegagalan transaksi QRIS melebihi 5% dari total volume transaksi per 15 menit.\n2. **Lonjakan Keluhan Media Sosial:** Terdeteksi lebih dari 20 komplain netizen terkait \"QRIS timeout\" atau \"saldo terpotong\" dalam kurun waktu 30 menit di kanal Twitter/X, Instagram, atau TikTok.\n3. **Kendala Mitra Switching:** Adanya laporan *degraded service* atau *downtime* dari *payment gateway* / *switching provider* QRIS.\n\n---\n\n[source: sop-investigasi-insiden.md | skor 6.31]\nSOP: INVESTIGASI AKAR MASALAH SENTIMEN PUBLIK DAN MITIGASI INSIDEN MEDIA SOSIAL BERBASIS AGENTIC RAG (S.O.N.A.R) | Bagian: 6.4. FASE 4: KLASIFIKASI TINGKAT KRISIS (SEVERITY LEVEL)\n\nTim mengklasifikasikan insi"
+      },
+      {
+        "q": 6,
+        "question": "Berapa SLA auto-reversal untuk transaksi QRIS berstatus indeterminate?",
+        "answer": "Menurut SOP pendukung yang ada, SLA auto-reversal untuk transaksi QRIS berstatus indeterminate adalah maksimal 1x24 jam.",
+        "faithfulness": 5,
+        "relevance": 5,
+        "judge_raw": "FAITHFULNESS: 5\nRELEVANCE: 5",
+        "context_preview": "SOP pendukung:\n[source: sop-penanganan-insiden-qris.md | skor 20.33]\nSOP: PENANGANAN DAN MITIGASI INSIDEN TRANSAKSI QRIS | Bagian: 4. Tindakan Mitigasi Teknis\n\n1. **Penyelarasan Saldo (Reconciliation):** Jalankan skrip *auto-reversal* otomatis dalam SLA maksimal 1x24 jam untuk transaksi berstatus *indeterminate*.\n2. **Failover Gateway:** Alihkan *traffic routing* QRIS ke *switching gateway* cadangan jika gateway utama mengalami *packet loss* > 10%.\n3. **Peningkatan Kapasitas Pods:** Lakukan *horizontal autoscaling* pada *service worker payment* untuk mengatasi lonjakan *throughput*.\n\n---\n\n[source: sop-investigasi-insiden.md | skor 5.17]\nSOP: INVESTIGASI AKAR MASALAH SENTIMEN PUBLIK DAN MITIGASI INSIDEN MEDIA SOSIAL BERBASIS AGENTIC RAG (S.O.N.A.R) | Bagian: 6.4. FASE 4: KLASIFIKASI TINGKAT KRISIS (SEVERITY LEVEL)\n\nTim mengklasifikasikan insiden ke dalam salah satu tingkatan berikut berdasarkan luaran S.O.N.A.R:\n\n| Level Krisis | Kriteria & Indikator Sentimen | Tindakan & Waktu Tanggap "
+      },
+      {
+        "q": 7,
+        "question": "Apa saja yang diperiksa saat diagnosis akar masalah QRIS timeout?",
+        "answer": "Menurut SOP pendukung yang tersedia, saat diagnosis akar masalah QRIS timeout, diperiksa tiga hal berikut:\n\n1.  **Cek network timeout** antara Core Banking dengan API Switching QRIS.\n2.  **Periksa antrean pesan (message queue) transaksi yang tertahan (*choked*)**.\n3.  **Identifikasi *merchant-side timeout* akibat *response time* melebihi 30 detik**.",
+        "faithfulness": 5,
+        "relevance": 5,
+        "judge_raw": "FAITHFULNESS: 5\nRELEVANCE: 5",
+        "context_preview": "SOP pendukung:\n[source: sop-penanganan-insiden-qris.md | skor 10.14]\nSOP: PENANGANAN DAN MITIGASI INSIDEN TRANSAKSI QRIS | Bagian: 3. Alur Investigasi dan Root-Cause Analysis (S.O.N.A.R)\n\n1. **Penarikan Bukti Komentar:** Operator memasukkan kueri investigasi ke sistem S.O.N.A.R:\n   > *\"Analisis akar masalah keluhan transaksi QRIS gagal dan saldo terpotong hari ini.\"*\n2. **Validasi Bukti (Document Grader):** Sistem memastikan data komplain nasabah terverifikasi valid dan tidak bias.\n3. **Diagnosis Akar Masalah:**\n   - Cek *network timeout* antara Core Banking dengan API Switching QRIS.\n   - Periksa antrean pesan (message queue) transaksi yang tertahan (*choked*).\n   - Identifikasi *merchant-side timeout* akibat *response time* melebihi 30 detik.\n\n---\n\n[source: sop-investigasi-insiden.md | skor 7.36]\nSOP: INVESTIGASI AKAR MASALAH SENTIMEN PUBLIK DAN MITIGASI INSIDEN MEDIA SOSIAL BERBASIS AGENTIC RAG (S.O.N.A.R) | Bagian: 6.2. FASE 2: MEMULAI INVESTIGASI PADA ANTARMUKA S.O.N.A.R\n\n1. **Pen"
+      },
+      {
+        "q": 8,
+        "question": "Berapa SLA rilis holding statement PR saat insiden QRIS terdeteksi?",
+        "answer": "Berdasarkan SOP yang tersedia, SLA (Estimasi Waktu Penyelesaian) untuk rilis holding statement PR saat insiden QRIS terdeteksi adalah kurang dari 30 menit.",
+        "faithfulness": 5,
+        "relevance": 5,
+        "judge_raw": "FAITHFULNESS: 5\nRELEVANCE: 5",
+        "context_preview": "SOP pendukung:\n[source: sop-investigasi-insiden.md | skor 7.07]\nSOP: INVESTIGASI AKAR MASALAH SENTIMEN PUBLIK DAN MITIGASI INSIDEN MEDIA SOSIAL BERBASIS AGENTIC RAG (S.O.N.A.R) | Bagian: 6.4. FASE 4: KLASIFIKASI TINGKAT KRISIS (SEVERITY LEVEL)\n\nTim mengklasifikasikan insiden ke dalam salah satu tingkatan berikut berdasarkan luaran S.O.N.A.R:\n\n| Level Krisis | Kriteria & Indikator Sentimen | Tindakan & Waktu Tanggap (SLA) |\n| :---: | :--- | :--- |\n| **Level 1 (Low)** | • Sentimen negatif < 25% dari total volume harian.<br>• Keluhan bersifat sporadis, non-sistemik (bukan core service). | • Evaluasi rutin mingguan.<br>• Respon standar CS dalam SLA 2-4 jam.<br>• Pencatatan backlog perbaikan aplikasi. |\n| **Level 2 (Medium)** | • Sentimen negatif 25% - 50% dalam 3 jam terakhir.<br>• Bug pada fitur minor rilis v2.4 atau perlambatan respons CS. | • Penyelidikan teknis dalam SLA < 2 jam.<br>• Pemantauan intensif di antarmuka S.O.N.A.R per 30 menit.<br>• Penyiapan draft FAQ antisipatif untuk ti"
+      },
+      {
+        "q": 9,
+        "question": "Kapan investigasi bug v2.4 dipicu berdasarkan rating harian di Google Play Store?",
+        "answer": "Tidak ada data insiden yang relevan di dokumen yang tersedia untuk menentukan kapan investigasi bug v2.4 dipicu berdasarkan rating harian di Google Play Store.",
+        "faithfulness": 1,
+        "relevance": 1,
+        "judge_raw": "FAITHFULNESS: 1\nRELEVANCE: 1",
+        "context_preview": "SOP pendukung:\n[source: sop-penanganan-keluhan-aplikasi.md | skor 16.50]\nSOP: PENANGANAN BUG DAN KENDALA RILIS UPDATE APLIKASI (v2.4) | Bagian: 2. Kriteria dan Pemicu Investigasi\n\n1. **Penurunan Rating Harian:** Rata-rata rating harian di Google Play Store turun di bawah 3.8 bintang pasca peluncuran versi baru.\n2. **Lonjakan Kata Kunci Masalah:** Terdeteksi peningkatan frekuensi kata kunci *\"force close\"*, *\"layar hitam\"*, *\"lag parah\"*, *\"gagal login\"*, atau *\"update bikin rusak\"* sebanyak > 30 keluhan per jam.\n3. **Peningkatan Crash Rate:** Crash-free users turun di bawah 98.5% pada platform APM (Firebase Crashlytics).\n\n---\n\n[source: sop-investigasi-insiden.md | skor 8.19]\nSOP: INVESTIGASI AKAR MASALAH SENTIMEN PUBLIK DAN MITIGASI INSIDEN MEDIA SOSIAL BERBASIS AGENTIC RAG (S.O.N.A.R) | Bagian: 6.2. FASE 2: MEMULAI INVESTIGASI PADA ANTARMUKA S.O.N.A.R\n\n1. **Pengecekan Kesiapan Layanan (Operator / Analyst):**\n   - Pastikan Docker container berjalan normal:\n     ```bash\n     docker comp"
+      },
+      {
+        "q": 10,
+        "question": "Berapa batas crash-free users yang memicu investigasi bug aplikasi?",
+        "answer": "Batas crash-free users yang memicu investigasi bug aplikasi adalah < 98.5% pada platform APM (Firebase Crashlytics).",
+        "faithfulness": 4,
+        "relevance": 5,
+        "judge_raw": "FAITHFULNESS: 4\nRELEVANCE: 5",
+        "context_preview": "SOP pendukung:\n[source: sop-penanganan-keluhan-aplikasi.md | skor 13.15]\nSOP: PENANGANAN BUG DAN KENDALA RILIS UPDATE APLIKASI (v2.4) | Bagian: 2. Kriteria dan Pemicu Investigasi\n\n1. **Penurunan Rating Harian:** Rata-rata rating harian di Google Play Store turun di bawah 3.8 bintang pasca peluncuran versi baru.\n2. **Lonjakan Kata Kunci Masalah:** Terdeteksi peningkatan frekuensi kata kunci *\"force close\"*, *\"layar hitam\"*, *\"lag parah\"*, *\"gagal login\"*, atau *\"update bikin rusak\"* sebanyak > 30 keluhan per jam.\n3. **Peningkatan Crash Rate:** Crash-free users turun di bawah 98.5% pada platform APM (Firebase Crashlytics).\n\n---\n\n[source: sop-penanganan-keluhan-aplikasi.md | skor 5.95]\nSOP: PENANGANAN BUG DAN KENDALA RILIS UPDATE APLIKASI (v2.4) | Bagian: 6. Batas Waktu Tindakan (SLA)\n\n- Analisis pola komplain via S.O.N.A.R: < 45 menit.\n- Keputusan penundaan rollout (Halt): < 2 jam.\n- Peluncuran hotfix patch: < 24 jam.\n\n[source: sop-penanganan-keluhan-aplikasi.md | skor 9.73]\nSOP: PENANGA"
+      },
+      {
+        "q": 11,
+        "question": "Apa yang harus dilakukan tim mobile engineer jika bug mematikan fungsi utama aplikasi?",
+        "answer": "Menurut SOP yang disebutkan, jika bug mematikan fungsi utama aplikasi (*critical crash*), tim mobile engineer wajib menerbitkan patch darurat (v2.4.1) dalam kurun waktu 1x24 jam.",
+        "faithfulness": 5,
+        "relevance": 5,
+        "judge_raw": "FAITHFULNESS: 5\nRELEVANCE: 5",
+        "context_preview": "SOP pendukung:\n[source: sop-penanganan-keluhan-aplikasi.md | skor 21.00]\nSOP: PENANGANAN BUG DAN KENDALA RILIS UPDATE APLIKASI (v2.4) | Bagian: 4. Tindakan Perbaikan dan Mitigasi Teknis\n\n1. **Hotfix Release:** Jika bug mematikan fungsi utama (*critical crash*), tim mobile engineer wajib menerbitkan patch darurat (v2.4.1) dalam kurun waktu 1x24 jam.\n2. **Halt / Rollback Rollout:** Jika rilis bertahap (*staged rollout*) masih di bawah 50%, segera hentikan peluncuran (Halt rollout) di Google Play Console.\n3. **Pembaruan Konfigurasi Remote Config:** Nonaktifkan modul fitur baru yang bermasalah secara dinamis melalui server tanpa memerlukan update aplikasi di sisi pengguna.\n\n---\n\n[source: sop-penanganan-keluhan-aplikasi.md | skor 5.95]\nSOP: PENANGANAN BUG DAN KENDALA RILIS UPDATE APLIKASI (v2.4) | Bagian: 5. Strategi Komunikasi dan Penanganan Ulasan\n\n1. **Respon Balasan Toko Aplikasi:** Tim Customer Support membalas ulasan bintang 1 secara proaktif dengan instruksi mitigasi sementara:\n   > "
+      },
+      {
+        "q": 12,
+        "question": "Apa mitigasi sementara yang disarankan ke pengguna yang mengalami kendala pasca update v2.4?",
+        "answer": "Menurut SOP pendukung yang disebutkan, mitigasi sementara yang disarankan untuk pengguna yang mengalami kendala pasca update v2.4 adalah:\n\n1.  Bersihkan cache aplikasi (Pengaturan > Aplikasi > Hapus Cache) atau restart perangkat.\n2.  Tim aplikasi sedang menyiapkan pembaruan perbaikan (patch v2.4.1) yang akan segera tersedia.\n\nPerlu diingat bahwa ini adalah solusi sementara yang disarankan oleh tim aplikasi, dan pengguna diminta untuk melaporkan masalah secara lebih spesifik kepada tim CS untuk mendapatkan bantuan yang lebih tepat.",
+        "faithfulness": 5,
+        "relevance": 5,
+        "judge_raw": "FAITHFULNESS: 5\nRELEVANCE: 5",
+        "context_preview": "SOP pendukung:\n[source: sop-penanganan-keluhan-aplikasi.md | skor 14.47]\nSOP: PENANGANAN BUG DAN KENDALA RILIS UPDATE APLIKASI (v2.4) | Bagian: 5. Strategi Komunikasi dan Penanganan Ulasan\n\n1. **Respon Balasan Toko Aplikasi:** Tim Customer Support membalas ulasan bintang 1 secara proaktif dengan instruksi mitigasi sementara:\n   > *\"Halo, mohon maaf atas kendala yang dialami pasca update v2.4. Mohon coba lakukan bersihkan cache aplikasi (Pengaturan > Aplikasi > Hapus Cache) atau restart perangkat. Tim kami sedang menyiapkan pembaruan perbaikan (patch v2.4.1) yang akan segera tersedia.\"*\n2. **Panduan FAQ Media Sosial:** Bagikan infografis langkah penanganan sementara di kanal media sosial resmi untuk menekan laju komplain berulang.\n\n---\n\n[source: sop-investigasi-insiden.md | skor 8.41]\nSOP: INVESTIGASI AKAR MASALAH SENTIMEN PUBLIK DAN MITIGASI INSIDEN MEDIA SOSIAL BERBASIS AGENTIC RAG (S.O.N.A.R) | Bagian: 6.2. FASE 2: MEMULAI INVESTIGASI PADA ANTARMUKA S.O.N.A.R\n\n1. **Pengecekan Kesiapa"
+      }
+    ]
+  }
+}
