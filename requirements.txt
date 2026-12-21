@@ -23,3 +23,5 @@ sentence-transformers==3.2.1
 psycopg[binary]==3.2.3
 # Modul 24 — agent LangGraph (kompatibel langchain-core 0.3.17)
 langgraph==0.2.39
+# Modul 21 — observability Langfuse (SDK v2, pasangan server langfuse:2)
+langfuse>=2.0,<3.0

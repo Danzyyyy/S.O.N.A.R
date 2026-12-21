@@ -68,6 +68,153 @@ GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() o
 GEMINI_BASE_URL = os.environ.get(
     "GEMINI_BASE_URL", "https://generativelanguage.googleapis.com/v1beta"
 ).rstrip("/")
+# Modul 21 — Observability Langfuse v2 self-hosted. Satu request chat =
+# satu trace; retrieval/rerank/gerbang relevansi = span; pemanggilan LLM
+# = generation. Penolakan deterministik tercatat TANPA generation,
+# sebagai bukti pertanyaan di luar konteks tidak sampai ke model.
+# Fail-open mutlak: key kosong, LANGFUSE_ENABLED=false, server Langfuse
+# mati, atau SDK error tidak boleh menggagalkan jawaban chat. Key hanya
+# dari environment (D:\PDS\.env -> docker-compose), dibuat user dari UI
+# Langfuse localhost:3000, tidak pernah ditulis di kode/log/respons.
+LANGFUSE_ENABLED = os.environ.get("LANGFUSE_ENABLED", "true").lower() == "true"
+LANGFUSE_PUBLIC_KEY = os.environ.get("LANGFUSE_PUBLIC_KEY", "").strip()
+LANGFUSE_SECRET_KEY = os.environ.get("LANGFUSE_SECRET_KEY", "").strip()
+LANGFUSE_HOST = os.environ.get("LANGFUSE_HOST", "http://langfuse:3000").rstrip("/")
+langfuse_client = None
+if LANGFUSE_ENABLED and LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY:
+    try:
+        from langfuse import Langfuse
+
+        langfuse_client = Langfuse(
+            public_key=LANGFUSE_PUBLIC_KEY,
+            secret_key=LANGFUSE_SECRET_KEY,
+            host=LANGFUSE_HOST,
+            timeout=5,
+            max_retries=1,
+        )
+        logger.info("Langfuse tracing aktif (host=%s).", LANGFUSE_HOST)
+    except Exception as _lf_err:
+        logger.warning(
+            "Langfuse gagal diinisialisasi (%s); chat lanjut tanpa tracing.",
+            type(_lf_err).__name__,
+        )
+        langfuse_client = None
+elif LANGFUSE_ENABLED:
+    logger.info(
+        "Langfuse tracing nonaktif: LANGFUSE_PUBLIC_KEY/SECRET_KEY belum "
+        "diatur di .env (buat dari UI localhost:3000). Chat tetap jalan."
+    )
+
+
+def _lf_trace(name: str, user_query: str, metadata: dict):
+    """Buat trace Langfuse, atau None bila tracing nonaktif/gagal."""
+    if langfuse_client is None:
+        return None
+    try:
+        return langfuse_client.trace(
+            name=name,
+            input={"message": user_query},
+            metadata=metadata,
+            tags=["sonar", "module-21"],
+        )
+    except Exception as e:
+        logger.warning("Langfuse trace gagal (%s); lanjut tanpa tracing.",
+                       type(e).__name__)
+        return None
+
+
+def _lf_span(parent, name: str, span_input: dict | None = None):
+    """Span di bawah trace/span induk, atau None bila tracing nonaktif."""
+    if parent is None:
+        return None
+    try:
+        return parent.span(name=name, input=span_input or {})
+    except Exception as e:
+        logger.warning("Langfuse span %s gagal (%s).", name, type(e).__name__)
+        return None
+
+
+def _lf_end(observation, output: dict | None = None,
+            level: str | None = None) -> None:
+    if observation is None:
+        return
+    try:
+        kwargs = {}
+        if output is not None:
+            kwargs["output"] = output
+        if level is not None:
+            kwargs["level"] = level
+        observation.end(**kwargs)
+    except Exception as e:
+        logger.warning("Langfuse end gagal (%s).", type(e).__name__)
+
+
+def _lf_update(trace, output: dict | None = None,
+               metadata: dict | None = None, level: str | None = None) -> None:
+    if trace is None:
+        return
+    try:
+        kwargs = {}
+        if output is not None:
+            kwargs["output"] = output
+        if metadata is not None:
+            kwargs["metadata"] = metadata
+        if level is not None:
+            kwargs["level"] = level
+        trace.update(**kwargs)
+    except Exception as e:
+        logger.warning("Langfuse update gagal (%s).", type(e).__name__)
+
+
+def _lf_generation(trace, name: str, model_id: str, provider: str,
+                   messages: List[dict], temperature: float):
+    """Generation untuk pemanggilan LLM, atau None bila nonaktif."""
+    if trace is None:
+        return None
+    try:
+        return trace.generation(
+            name=name,
+            model=model_id,
+            input=messages,
+            model_parameters={
+                "temperature": temperature,
+                "max_tokens": CHAT_MAX_TOKENS,
+            },
+            metadata={"provider": provider},
+        )
+    except Exception as e:
+        logger.warning("Langfuse generation gagal (%s).", type(e).__name__)
+        return None
+
+
+def _lf_flush() -> None:
+    if langfuse_client is None:
+        return
+    try:
+        langfuse_client.flush()
+    except Exception as e:
+        logger.warning("Langfuse flush gagal (%s).", type(e).__name__)
+
+
+def _lf_doc_summary(docs: List[dict], limit: int = 3) -> list:
+    """Ringkasan chunk untuk trace: sumber + skor + cuplikan pendek.
+
+    Sengaja bukan dokumen utuh supaya trace tetap ringan dibuka di UI.
+    """
+    summary = []
+    for d in docs[:limit]:
+        meta = d.get("metadata", {}) or {}
+        summary.append({
+            "kind": d.get("kind"),
+            "source": meta.get("source") or d.get("id"),
+            "score": round(float(d.get("score") or 0.0), 4),
+            "rerank_score": (
+                round(float(d["rerank_score"]), 6)
+                if d.get("rerank_score") is not None else None
+            ),
+            "snippet": (d.get("text", "") or "")[:120],
+        })
+    return summary
 OPENSEARCH_BASE_URL = os.getenv("OPENSEARCH_BASE_URL", "http://localhost:9200").rstrip("/")
 OPENSEARCH_INDEX = os.getenv("OPENSEARCH_INDEX", "knowledge-base")
 OPENSEARCH_SOCIAL_INDEX = os.getenv("OPENSEARCH_SOCIAL_INDEX", "social-media-sentiments")
@@ -239,6 +386,7 @@ def retrieve_relevant_context(
     search_method: str = "vector",
     use_reranking: bool = False,
     normalize_query_flag: bool = True,
+    trace=None,
 ) -> List[dict]:
     """Mengambil dokumen relevan dari OpenSearch untuk RAG context injection.
 
@@ -287,7 +435,28 @@ def retrieve_relevant_context(
             else:
                 hits = vs.search(index_name, query_vec, k=pool)
             if do_rerank:
-                hits = reranker.rerank(retrieval_query, hits, top_k=k)
+                # Span rerank per index (Modul 21): waktu aslinya terukur
+                # di sini, bukan ditebak sesudah retrieval selesai.
+                _rerank_span = _lf_span(trace, f"rerank_{kind}", {
+                    "index": index_name,
+                    "candidate_count": len(hits),
+                    "top_k": k,
+                    "model": RERANK_MODEL,
+                })
+                try:
+                    hits = reranker.rerank(retrieval_query, hits, top_k=k)
+                except Exception:
+                    _lf_end(_rerank_span, output={"error": "rerank_failed"},
+                            level="ERROR")
+                    raise
+                _lf_end(_rerank_span, output={
+                    "returned_count": len(hits),
+                    "top_rerank_score": (
+                        round(float(hits[0]["rerank_score"]), 6)
+                        if hits and hits[0].get("rerank_score") is not None
+                        else None
+                    ),
+                })
             for h in hits:
                 if float(h.get("score") or 0.0) < min_score:
                     continue
@@ -501,7 +670,8 @@ def _is_refusal_start(text: str) -> bool:
 
 
 def prepare_chat_grounding(
-    payload: ChatRequest, user_query: str, route_info: dict | None = None
+    payload: ChatRequest, user_query: str, route_info: dict | None = None,
+    trace=None,
 ) -> tuple[str, str, str | None]:
     """Tentukan system prompt + konteks RAG untuk satu pertanyaan chat.
 
@@ -527,20 +697,51 @@ def prepare_chat_grounding(
     kegagalan index menghasilkan penolakan deterministik, bukan 500.
     """
     if not payload.use_rag:
+        # RAG OFF: trace tetap tercatat di endpoint, tanpa span retrieval.
+        _lf_update(trace, metadata={"rag_mode": "off"})
         return SYSTEM_PROMPT_RAG_OFF, "", None
     if not user_query or _is_greeting(user_query):
+        _lf_update(trace, metadata={"rag_mode": "greeting"})
         return SYSTEM_PROMPT_GREETING, "", None
+    _retrieval_span = _lf_span(trace, "retrieval", {
+        "query": user_query,
+        "normalized_query": (
+            normalize_query(user_query) if payload.normalize_query
+            else user_query
+        ),
+        "search_method": payload.search_method,
+        "use_reranking": payload.use_reranking,
+    })
     docs = retrieve_relevant_context(
         user_query,
         search_method=payload.search_method,
         use_reranking=payload.use_reranking,
         normalize_query_flag=payload.normalize_query,
+        trace=_retrieval_span,
     )
+    _lf_end(_retrieval_span, output={
+        "candidate_count": len(docs),
+        "sop_count": len([d for d in docs if d.get("kind") == "sop"]),
+        "comment_count": len(
+            [d for d in docs if d.get("kind") == "comment"]),
+        "top_chunks": _lf_doc_summary(docs),
+    })
     if not docs:
         logger.info(
             "RAG konteks ketat: retrieval kosong -> penolakan "
             "deterministik tanpa LLM (query=%r)", user_query,
         )
+        _gate_span = _lf_span(trace, "relevance_gate", {
+            "min_rerank": RAG_CONTEXT_MIN_RERANK,
+            "high_rerank": RAG_CONTEXT_HIGH_RERANK,
+            "candidate_count": 0,
+        })
+        _lf_end(_gate_span, output={
+            "gate_passed": False,
+            "reason": "retrieval_empty",
+            "deterministic_refusal": True,
+            "generation_called": False,
+        })
         return SYSTEM_PROMPT_NO_CONTEXT, "", RAG_NO_CONTEXT_REPLY
     # Gerbang relevansi: saring rerank bila reranker benar-benar jalan.
     # Tanpa skor rerank (reranker mati/dimatikan per-request), semua
@@ -557,13 +758,40 @@ def prepare_chat_grounding(
     sop_relevant = [d for d in relevant if d.get("kind") == "sop"]
     comment_relevant = [d for d in relevant if d.get("kind") == "comment"]
     comment_intent = bool(_COMMENT_INTENT_RE.search(user_query.lower()))
+    _gate_span = _lf_span(trace, "relevance_gate", {
+        "min_rerank": RAG_CONTEXT_MIN_RERANK,
+        "high_rerank": RAG_CONTEXT_HIGH_RERANK,
+        "candidate_count": len(docs),
+    })
     if sop_relevant and _gate_passes(user_query, sop_relevant):
         docs = sop_relevant + comment_relevant
+        _gate_passed, _gate_reason = True, "sop_relevant"
     elif comment_intent and comment_relevant and _gate_passes(
         user_query, comment_relevant
     ):
         docs = comment_relevant
+        _gate_passed, _gate_reason = True, "comment_intent_relevant"
     else:
+        _gate_passed, _gate_reason = False, "gate_failed"
+    _top_rerank = max(
+        (float(d["rerank_score"]) for d in docs
+         if d.get("rerank_score") is not None),
+        default=None,
+    )
+    _lf_end(_gate_span, output={
+        "has_rerank": has_rerank,
+        "sop_relevant_count": len(sop_relevant),
+        "comment_relevant_count": len(comment_relevant),
+        "comment_intent": comment_intent,
+        "top_rerank_score": (
+            round(_top_rerank, 6) if _top_rerank is not None else None),
+        "gate_passed": _gate_passed,
+        "reason": _gate_reason,
+        "deterministic_refusal": not _gate_passed,
+        "generation_called": _gate_passed,
+        "selected_chunks": _lf_doc_summary(docs) if _gate_passed else [],
+    })
+    if not _gate_passed:
         logger.info(
             "RAG konteks ketat: gerbang gagal -> penolakan deterministik "
             "tanpa LLM (query=%r, sop_relevan=%d, komentar_relevan=%d, "
@@ -893,6 +1121,10 @@ async def health_check():
         # pernah nilai key-nya.
         "gemini_configured": bool(GEMINI_API_KEY),
         "gemini_model": GEMINI_MODEL,
+        # Modul 21: hanya status tracing, TIDAK pernah nilai key-nya.
+        "langfuse_enabled": LANGFUSE_ENABLED,
+        "langfuse_configured": langfuse_client is not None,
+        "langfuse_host": LANGFUSE_HOST,
     }
 
 
@@ -965,14 +1197,35 @@ async def chat_endpoint(payload: ChatRequest):
                 user_query = m.content
                 break
 
+    # Modul 21: satu request = satu trace. Provider/model ditentukan di
+    # awal supaya metadata trace akurat, termasuk untuk penolakan
+    # deterministik yang tidak pernah sampai ke provider.
+    _provider, _model_id = _resolve_provider(selected_model)
+    _trace = _lf_trace("sonar_chat", user_query, {
+        "use_rag": payload.use_rag,
+        "provider": _provider,
+        "model": _model_id,
+        "search_method": payload.search_method,
+        "use_reranking": payload.use_reranking,
+        "normalize_query": payload.normalize_query,
+        "endpoint": "/api/chat",
+    })
     # Toggle RAG + konteks ketat (catatan dosen 15 Des 2026): tidak ada
     # router/DIRECT_CHAT lagi. use_rag=True selalu retrieval + grounding
     # ketat; use_rag=False melewati retrieval sepenuhnya. Gerbang
     # relevansi gagal -> penolakan deterministik tanpa memanggil LLM.
     system_content, _rag_context, _deterministic = prepare_chat_grounding(
-        payload, user_query
+        payload, user_query, trace=_trace
     )
     if _deterministic is not None:
+        # Trace tercatat TANPA generation: bukti gerbang menghentikan
+        # pertanyaan sebelum model dipanggil.
+        _lf_update(_trace, output={
+            "reply": _deterministic,
+            "deterministic_refusal": True,
+            "generation_called": False,
+        })
+        _lf_flush()
         return ChatResponse(
             response=_deterministic, model=selected_model, done=True
         )
@@ -998,13 +1251,23 @@ async def chat_endpoint(payload: ChatRequest):
     # model terpilih berawalan "gemini". Penolakan deterministik di atas
     # sudah kembali sebelum titik ini, jadi pertanyaan di luar konteks
     # tidak pernah sampai ke provider mana pun, termasuk Gemini.
-    _provider, _model_id = _resolve_provider(selected_model)
-    reply = await _generate_reply(
-        _provider, _model_id, messages, payload.temperature
+    _generation = _lf_generation(
+        _trace, "llm_generate", _model_id, _provider,
+        messages, payload.temperature,
     )
+    try:
+        reply = await _generate_reply(
+            _provider, _model_id, messages, payload.temperature
+        )
+    except HTTPException as e:
+        _lf_end(_generation, output={"error": str(e.detail)}, level="ERROR")
+        _lf_update(_trace, output={"error": str(e.detail)}, level="ERROR")
+        _lf_flush()
+        raise
     # Guard tolak-lalu-bocor: jawaban jalur konteks yang diawali
     # penolakan diganti penolakan deterministik seutuhnya.
-    if _rag_context and _is_refusal_start(reply):
+    _refusal_guard = bool(_rag_context and _is_refusal_start(reply))
+    if _refusal_guard:
         logger.info(
             "RAG konteks ketat: jawaban model diawali penolakan "
             "-> diganti penolakan deterministik (query=%r)",
@@ -1013,6 +1276,17 @@ async def chat_endpoint(payload: ChatRequest):
         reply = RAG_NO_CONTEXT_REPLY
     else:
         reply = _append_source_footer(reply, _rag_context)
+    _lf_end(_generation, output={
+        "reply": reply,
+        "refusal_guard_applied": _refusal_guard,
+    })
+    _lf_update(_trace, output={
+        "reply": reply,
+        "deterministic_refusal": False,
+        "generation_called": True,
+        "refusal_guard_applied": _refusal_guard,
+    })
+    _lf_flush()
     return ChatResponse(response=reply, model=selected_model, done=True)
 
 
@@ -1124,18 +1398,42 @@ async def chat_stream_endpoint(payload: ChatRequest):
                 user_query = m.content
                 break
 
+    # Modul 21: satu request stream = satu trace. Span retrieval/rerank/
+    # gerbang selesai sebelum token pertama; generation ditutup di dalam
+    # generator sesudah token terakhir (pola modul), bukan di badan
+    # endpoint yang sudah return duluan.
+    _provider, _model_id = _resolve_provider(selected_model)
+    _trace = _lf_trace("sonar_chat_stream", user_query, {
+        "use_rag": payload.use_rag,
+        "provider": _provider,
+        "model": _model_id,
+        "search_method": payload.search_method,
+        "use_reranking": payload.use_reranking,
+        "normalize_query": payload.normalize_query,
+        "endpoint": "/api/chat/stream",
+    })
     # Toggle RAG + konteks ketat (catatan dosen 15 Des 2026): tidak ada
     # router/DIRECT_CHAT lagi. use_rag=True selalu retrieval + grounding
     # ketat; use_rag=False melewati retrieval sepenuhnya. Gerbang
     # relevansi gagal -> penolakan deterministik sebagai jawaban utuh,
     # tanpa memanggil LLM.
     system_content, _rag_context, _deterministic = prepare_chat_grounding(
-        payload, user_query
+        payload, user_query, trace=_trace
     )
     if _deterministic is not None:
         async def deterministic_generator():
-            yield f"data: {json.dumps({'content': _deterministic})}\n\n"
-            yield f"data: {json.dumps({'done': True})}\n\n"
+            try:
+                yield f"data: {json.dumps({'content': _deterministic})}\n\n"
+                yield f"data: {json.dumps({'done': True})}\n\n"
+            finally:
+                # Tanpa generation: gerbang menghentikan pertanyaan
+                # sebelum model dipanggil.
+                _lf_update(_trace, output={
+                    "reply": _deterministic,
+                    "deterministic_refusal": True,
+                    "generation_called": False,
+                })
+                _lf_flush()
 
         return StreamingResponse(
             deterministic_generator(), media_type="text/event-stream"
@@ -1156,6 +1454,9 @@ async def chat_stream_endpoint(payload: ChatRequest):
 
     async def event_generator():
         accumulated = ""
+        final_reply = ""
+        error_message = None
+        refusal_guard_applied = False
         # Guard tolak-lalu-bocor jalur konteks: tahan potongan awal
         # jawaban sampai cukup untuk memutuskan apakah model membuka
         # dengan penolakan. Bila ya, buang seluruh keluaran model dan
@@ -1166,7 +1467,12 @@ async def chat_stream_endpoint(payload: ChatRequest):
         # Provider generasi: Ollama lokal (default) atau Gemini API.
         # Penolakan deterministik sudah kembali sebelum generator ini,
         # jadi pertanyaan di luar konteks tidak sampai ke Gemini.
-        _provider, _model_id = _resolve_provider(selected_model)
+        # Generation dibuat DI DALAM generator (Modul 21) dan ditutup di
+        # finally sesudah token terakhir / saat stream terputus.
+        _generation = _lf_generation(
+            _trace, "llm_generate_stream", _model_id, _provider,
+            messages, payload.temperature,
+        )
         try:
             async for text_chunk in _stream_reply_chunks(
                 _provider, _model_id, messages, payload.temperature
@@ -1183,6 +1489,8 @@ async def chat_stream_endpoint(payload: ChatRequest):
                             "-> penolakan deterministik (query=%r)",
                             user_query,
                         )
+                        refusal_guard_applied = True
+                        final_reply = RAG_NO_CONTEXT_REPLY
                         yield f"data: {json.dumps({'content': RAG_NO_CONTEXT_REPLY})}\n\n"
                         yield f"data: {json.dumps({'done': True})}\n\n"
                         return
@@ -1194,19 +1502,46 @@ async def chat_stream_endpoint(payload: ChatRequest):
                         guard_buffer = ""
             if not guard_decided and guard_buffer:
                 if _is_refusal_start(guard_buffer):
+                    refusal_guard_applied = True
+                    final_reply = RAG_NO_CONTEXT_REPLY
                     yield f"data: {json.dumps({'content': RAG_NO_CONTEXT_REPLY})}\n\n"
                     yield f"data: {json.dumps({'done': True})}\n\n"
                     return
                 yield f"data: {json.dumps({'content': guard_buffer})}\n\n"
                 guard_buffer = ""
             footer_reply = _append_source_footer(accumulated, _rag_context)
+            final_reply = footer_reply
             if footer_reply != accumulated:
                 yield f"data: {json.dumps({'content': footer_reply[len(accumulated):]})}\n\n"
             yield f"data: {json.dumps({'done': True})}\n\n"
         except HTTPException as e:
-            yield f"data: {json.dumps({'error': str(e.detail)})}\n\n"
+            error_message = str(e.detail)
+            yield f"data: {json.dumps({'error': error_message})}\n\n"
         except Exception as e:
-            yield f"data: {json.dumps({'error': str(e)})}\n\n"
+            error_message = str(e)
+            yield f"data: {json.dumps({'error': error_message})}\n\n"
+        finally:
+            # Modul 21: generation + trace ditutup di dalam generator,
+            # sesudah token terakhir terkirim (atau stream terputus),
+            # lalu flush supaya trace tidak hilang di buffer SDK.
+            _reply_out = final_reply or accumulated
+            if error_message:
+                _lf_end(_generation, output={"error": error_message},
+                        level="ERROR")
+                _lf_update(_trace, output={"error": error_message},
+                           level="ERROR")
+            else:
+                _lf_end(_generation, output={
+                    "reply": _reply_out,
+                    "refusal_guard_applied": refusal_guard_applied,
+                })
+                _lf_update(_trace, output={
+                    "reply": _reply_out,
+                    "deterministic_refusal": False,
+                    "generation_called": True,
+                    "refusal_guard_applied": refusal_guard_applied,
+                })
+            _lf_flush()
 
     return StreamingResponse(event_generator(), media_type="text/event-stream")
 

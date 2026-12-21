@@ -94,6 +94,13 @@ services:
       # Gemini menampilkan error jelas, Ollama tetap jalan.
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
       - GEMINI_MODEL=${GEMINI_MODEL:-gemini-3.5-flash-lite}
+      # Modul 21 Langfuse: key dibuat user dari UI localhost:3000 lalu
+      # ditempel ke D:\PDS\.env. Kosong / LANGFUSE_ENABLED=false =
+      # tracing nonaktif dan chat tetap jalan (fail-open).
+      - LANGFUSE_ENABLED=${LANGFUSE_ENABLED:-true}
+      - LANGFUSE_PUBLIC_KEY=${LANGFUSE_PUBLIC_KEY:-}
+      - LANGFUSE_SECRET_KEY=${LANGFUSE_SECRET_KEY:-}
+      - LANGFUSE_HOST=http://langfuse:3000
       - EMBED_MODEL=nomic-embed-text
       - CSV_PATH=data/social_media_comments.csv
       - KNOWLEDGE_BASE_PATH=/app/knowledge-base
@@ -111,6 +118,52 @@ services:
         condition: service_started
       postgres:
         condition: service_healthy
+    # Sengaja TIDAK depends_on langfuse: observability tidak boleh
+    # menghalangi api naik. Tracing fail-open di app/main.py.
+
+  # Modul 21 — Langfuse v2 self-hosted (bukan v3/v4 yang butuh
+  # ClickHouse + Redis + S3, terlalu berat untuk laptop 16 GB).
+  # Postgres-nya TERPISAH dari sonar_postgres (data operasional M23).
+  langfuse-db:
+    image: postgres:15-alpine
+    container_name: langfuse_db
+    environment:
+      - POSTGRES_USER=langfuse
+      - POSTGRES_PASSWORD=${LANGFUSE_DB_PASSWORD:-langfuse_dev_only}
+      - POSTGRES_DB=langfuse
+    volumes:
+      - langfuse_db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U langfuse -d langfuse"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+
+  langfuse:
+    image: langfuse/langfuse:2
+    container_name: langfuse_app
+    environment:
+      - DATABASE_URL=postgresql://langfuse:${LANGFUSE_DB_PASSWORD:-langfuse_dev_only}@langfuse-db:5432/langfuse
+      - NEXTAUTH_URL=http://localhost:3000
+      # Nilai acak panjang digenerate ke D:\PDS\.env, tidak ditulis di
+      # file ini. Fallback dev hanya supaya compose tetap valid bila
+      # .env belum diisi; jangan pakai fallback di luar laptop lokal.
+      - NEXTAUTH_SECRET=${LANGFUSE_NEXTAUTH_SECRET:-dev-only-ganti-di-env}
+      - SALT=${LANGFUSE_SALT:-dev-only-ganti-di-env-lain}
+      - TELEMETRY_ENABLED=false
+    ports:
+      - "3000:3000"
+    depends_on:
+      langfuse-db:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          memory: 1024M
 
 volumes:
   ollama_data:
@@ -118,3 +171,4 @@ volumes:
   chroma_data:
   hf_cache:
   postgres_data:
+  langfuse_db_data:
