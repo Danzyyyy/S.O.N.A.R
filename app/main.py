@@ -2299,118 +2299,34 @@ INSIDEN_TOPIK = ("QRIS timeout", "QRIS double debit", "bug v2.4", "CS lambat", "
 INSIDEN_STATUS = ("baru", "investigasi", "selesai", "ditutup")
 SENTIMEN_VALUES = ("positif", "netral", "negatif")
 
-_DATA_OPS_HTML = """<!DOCTYPE html>
-<html lang="id">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>S.O.N.A.R — Data Operasional</title>
-    <style>
-        * { box-sizing: border-box; margin: 0; padding: 0; }
-        body { background: #131314; color: #e3e3e3; font-family: 'Plus Jakarta Sans', system-ui, sans-serif; padding: 24px; }
-        .container { max-width: 1100px; margin: 0 auto; }
-        h1 { font-size: 24px; margin-bottom: 6px; }
-        h2 { font-size: 18px; margin: 28px 0 12px; }
-        p.desc { color: #9aa0a6; font-size: 14px; margin-bottom: 16px; }
-        nav { margin-bottom: 20px; font-size: 14px; }
-        nav a { color: #4285f4; text-decoration: none; margin-right: 16px; }
-        .success { background: #14532d; border: 1px solid #22c55e; color: #bbf7d0; padding: 10px 14px; border-radius: 8px; margin-bottom: 16px; font-size: 14px; }
-        form { display: flex; flex-direction: column; gap: 8px; max-width: 480px; margin-bottom: 20px; }
-        form label { font-size: 13px; color: #9aa0a6; }
-        form input, form select { padding: 9px 10px; font-size: 14px; background: #282a2c; color: #e3e3e3; border: 1px solid rgba(255,255,255,0.14); border-radius: 8px; }
-        form button { padding: 10px; font-size: 14px; font-weight: 600; background: #4285f4; color: #fff; border: none; border-radius: 8px; cursor: pointer; }
-        form button:hover { background: #3367d6; }
-        table { width: 100%; border-collapse: collapse; margin-bottom: 8px; font-size: 13px; }
-        th, td { border: 1px solid rgba(255,255,255,0.14); padding: 7px 10px; text-align: left; vertical-align: top; }
-        th { background: #1e1f20; }
-        td { background: #1a1b1c; }
-        .count { color: #9aa0a6; font-size: 13px; margin-bottom: 20px; }
-    </style>
-</head>
-<body>
-    <div class="container">
-        <h1>Data Operasional</h1>
-        <p class="desc">Insiden dan komentar terklasifikasi (PostgreSQL). Data ini dipakai SQL tool (M25) dan agent (M24) — bukan knowledge base SOP.</p>
-        <nav><a href="/">Chat</a><a href="/upload">Upload Dokumen</a><a href="/docs" target="_blank">Dokumentasi API (Swagger)</a></nav>
-        __MESSAGE_HTML__
-        <h2>Tambah Insiden</h2>
-        <form action="/data-operasional/insiden" method="post">
-            <label>Topik</label>
-            <select name="topik" required>
-                <option value="QRIS timeout">QRIS timeout</option>
-                <option value="QRIS double debit">QRIS double debit</option>
-                <option value="bug v2.4">bug v2.4</option>
-                <option value="CS lambat">CS lambat</option>
-                <option value="lainnya">lainnya</option>
-            </select>
-            <label>Platform</label>
-            <input type="text" name="platform" placeholder="mis. YouTube / Instagram / TikTok" required>
-            <label>Tanggal kejadian</label>
-            <input type="date" name="tanggal_kejadian" required>
-            <label>Status penanganan</label>
-            <select name="status_penanganan" required>
-                <option value="baru">baru</option>
-                <option value="investigasi">investigasi</option>
-                <option value="selesai">selesai</option>
-                <option value="ditutup">ditutup</option>
-            </select>
-            <label>Sentimen</label>
-            <select name="sentimen" required>
-                <option value="negatif">negatif</option>
-                <option value="netral">netral</option>
-                <option value="positif">positif</option>
-            </select>
-            <label>Ringkasan (opsional)</label>
-            <input type="text" name="ringkasan" placeholder="Ringkasan singkat insiden">
-            <label>Username (opsional)</label>
-            <input type="text" name="username" placeholder="mis. @rudi_pratama">
-            <button type="submit">Tambah Insiden</button>
-        </form>
-        <h2>Daftar Insiden</h2>
-        <table>
-            <thead><tr><th>ID</th><th>Topik</th><th>Platform</th><th>Tanggal</th><th>Status</th><th>Sentimen</th><th>Ringkasan</th><th>Username</th></tr></thead>
-            <tbody>__ROWS_INSIDEN__</tbody>
-        </table>
-        <p class="count">Total: __COUNT_INSIDEN__ insiden</p>
+_STATUS_CHIP_CLASS = {
+    "baru": "orange",
+    "investigasi": "blue",
+    "selesai": "green",
+    "ditutup": "slate",
+}
+_SENTIMEN_CHIP_CLASS = {
+    "negatif": "red",
+    "netral": "slate",
+    "positif": "green",
+}
 
-        <h2>Tambah Komentar Terklasifikasi</h2>
-        <form action="/data-operasional/komentar" method="post">
-            <label>Sumber (ID video/postingan)</label>
-            <input type="text" name="sumber" placeholder="mis. video-youtube-qris-002" required>
-            <label>Platform</label>
-            <input type="text" name="platform" placeholder="mis. YouTube / Instagram / TikTok" required>
-            <label>Tanggal</label>
-            <input type="date" name="tanggal" required>
-            <label>Sentimen</label>
-            <select name="sentimen" required>
-                <option value="negatif">negatif</option>
-                <option value="netral">netral</option>
-                <option value="positif">positif</option>
-            </select>
-            <label>Topik</label>
-            <select name="topik" required>
-                <option value="QRIS timeout">QRIS timeout</option>
-                <option value="QRIS double debit">QRIS double debit</option>
-                <option value="bug v2.4">bug v2.4</option>
-                <option value="CS lambat">CS lambat</option>
-                <option value="lainnya">lainnya</option>
-            </select>
-            <label>Username (opsional)</label>
-            <input type="text" name="username" placeholder="mis. @sinta_aja">
-            <label>Isi singkat (opsional)</label>
-            <input type="text" name="isi_singkat" placeholder="Kutipan singkat komentar">
-            <button type="submit">Tambah Komentar</button>
-        </form>
-        <h2>Daftar Komentar Terklasifikasi</h2>
-        <table>
-            <thead><tr><th>ID</th><th>Sumber</th><th>Platform</th><th>Tanggal</th><th>Sentimen</th><th>Topik</th><th>Username</th><th>Isi Singkat</th></tr></thead>
-            <tbody>__ROWS_KOMENTAR__</tbody>
-        </table>
-        <p class="count">Total: __COUNT_KOMENTAR__ komentar</p>
-    </div>
-</body>
-</html>
-"""
+
+@lru_cache(maxsize=1)
+def _load_data_ops_html_template() -> str:
+    return Path(__file__).with_name("data_operasional.html").read_text(encoding="utf-8")
+
+
+def _select_options(values: tuple[str, ...]) -> str:
+    return "\n".join(
+        f'<option value="{html_escape(v, quote=True)}">{html_escape(v)}</option>'
+        for v in values
+    )
+
+
+def _chip_html(value: str, class_map: dict[str, str]) -> str:
+    css_cls = class_map.get(value, "slate")
+    return f'<span class="chip {css_cls}">{html_escape(value)}</span>'
 
 
 def _valid_date(value: str) -> bool:
@@ -2445,20 +2361,33 @@ def fetch_komentar_terklasifikasi() -> list[dict]:
 
 def _insiden_rows(rows: list[dict]) -> str:
     if not rows:
-        return '<tr><td colspan="8">Belum ada data insiden.</td></tr>'
+        return '<tr class="empty-row"><td colspan="8">Belum ada data insiden.</td></tr>'
     out = []
     for r in rows:
+        row_id = html_escape(str(r["id"]))
+        topik = str(r["topik"])
+        platform = str(r["platform"])
+        tanggal = str(r["tanggal_kejadian"])
+        status = str(r["status_penanganan"])
+        sentimen = str(r["sentimen"])
+        ringkasan = str(r["ringkasan"] or "")
+        username = str(r["username"] or "")
+        search_blob = f"{r['id']} {topik} {platform} {tanggal} {status} {sentimen} {ringkasan} {username}"
         out.append(
-            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td>"
-            "<td>{}</td><td>{}</td><td>{}</td></tr>".format(
-                r["id"],
-                html_escape(str(r["topik"])),
-                html_escape(str(r["platform"])),
-                html_escape(str(r["tanggal_kejadian"])),
-                html_escape(str(r["status_penanganan"])),
-                html_escape(str(r["sentimen"])),
-                html_escape(str(r["ringkasan"] or "")),
-                html_escape(str(r["username"] or "")),
+            '<tr data-row="1" data-status="{status_attr}" data-sentimen="{sentimen_attr}" data-search="{search_attr}">'
+            "<td>#{row_id}</td><td><strong>{topik}</strong></td><td>{platform}</td><td>{tanggal}</td>"
+            "<td>{status_chip}</td><td>{sentimen_chip}</td><td>{ringkasan}</td><td>{username}</td></tr>".format(
+                status_attr=html_escape(status, quote=True),
+                sentimen_attr=html_escape(sentimen, quote=True),
+                search_attr=html_escape(search_blob, quote=True),
+                row_id=row_id,
+                topik=html_escape(topik),
+                platform=html_escape(platform),
+                tanggal=html_escape(tanggal),
+                status_chip=_chip_html(status, _STATUS_CHIP_CLASS),
+                sentimen_chip=_chip_html(sentimen, _SENTIMEN_CHIP_CLASS),
+                ringkasan=html_escape(ringkasan),
+                username=html_escape(username),
             )
         )
     return "\n".join(out)
@@ -2466,33 +2395,78 @@ def _insiden_rows(rows: list[dict]) -> str:
 
 def _komentar_rows(rows: list[dict]) -> str:
     if not rows:
-        return '<tr><td colspan="8">Belum ada data komentar.</td></tr>'
+        return '<tr class="empty-row"><td colspan="8">Belum ada data komentar.</td></tr>'
     out = []
     for r in rows:
+        row_id = html_escape(str(r["id"]))
+        sumber = str(r["sumber"])
+        platform = str(r["platform"])
+        tanggal = str(r["tanggal"])
+        sentimen = str(r["sentimen"])
+        topik = str(r["topik"])
+        username = str(r["username"] or "")
+        isi_singkat = str(r["isi_singkat"] or "")
+        search_blob = f"{r['id']} {sumber} {platform} {tanggal} {sentimen} {topik} {username} {isi_singkat}"
         out.append(
-            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td>"
-            "<td>{}</td><td>{}</td><td>{}</td></tr>".format(
-                r["id"],
-                html_escape(str(r["sumber"])),
-                html_escape(str(r["platform"])),
-                html_escape(str(r["tanggal"])),
-                html_escape(str(r["sentimen"])),
-                html_escape(str(r["topik"])),
-                html_escape(str(r["username"] or "")),
-                html_escape(str(r["isi_singkat"] or "")),
+            '<tr data-row="1" data-sentimen="{sentimen_attr}" data-search="{search_attr}">'
+            "<td>#{row_id}</td><td><strong>{sumber}</strong></td><td>{platform}</td><td>{tanggal}</td>"
+            "<td>{sentimen_chip}</td><td>{topik}</td><td>{username}</td><td>{isi_singkat}</td></tr>".format(
+                sentimen_attr=html_escape(sentimen, quote=True),
+                search_attr=html_escape(search_blob, quote=True),
+                row_id=row_id,
+                sumber=html_escape(sumber),
+                platform=html_escape(platform),
+                tanggal=html_escape(tanggal),
+                sentimen_chip=_chip_html(sentimen, _SENTIMEN_CHIP_CLASS),
+                topik=html_escape(topik),
+                username=html_escape(username),
+                isi_singkat=html_escape(isi_singkat),
             )
         )
     return "\n".join(out)
 
 
-def _render_data_ops_page(message: Optional[str], insiden: list[dict], komentar: list[dict]) -> str:
-    message_html = f'<p class="success">{html_escape(message)}</p>' if message else ""
+def _render_data_ops_page(
+    message: Optional[str],
+    insiden: list[dict],
+    komentar: list[dict],
+    active_tab: str = "insiden",
+) -> str:
+    message_html = (
+        '<div class="toast-banner" id="ops-toast" role="status" aria-live="polite">'
+        '<span class="toast-banner-left">'
+        '<i data-lucide="check-circle-2" style="width:17px; height:17px; flex-shrink:0;"></i>'
+        f"<span>{html_escape(message)}</span>"
+        "</span>"
+        '<button type="button" class="toast-close" onclick="this.parentElement.remove()" aria-label="Tutup pesan">'
+        '<i data-lucide="x" style="width:15px; height:15px;"></i>'
+        "</button></div>"
+        if message
+        else ""
+    )
+    count_insiden = len(insiden)
+    count_insiden_baru = sum(
+        1 for r in insiden if str(r.get("status_penanganan") or "").lower() == "baru"
+    )
+    count_komentar = len(komentar)
+    count_negatif = sum(
+        1 for r in komentar if str(r.get("sentimen") or "").lower() == "negatif"
+    )
+    pct_negatif = f"{round((count_negatif / count_komentar) * 100)}%" if count_komentar > 0 else "0%"
+
     return (
-        _DATA_OPS_HTML.replace("__MESSAGE_HTML__", message_html)
+        _load_data_ops_html_template()
+        .replace("__MESSAGE_HTML__", message_html)
         .replace("__ROWS_INSIDEN__", _insiden_rows(insiden))
         .replace("__ROWS_KOMENTAR__", _komentar_rows(komentar))
-        .replace("__COUNT_INSIDEN__", str(len(insiden)))
-        .replace("__COUNT_KOMENTAR__", str(len(komentar)))
+        .replace("__COUNT_INSIDEN__", str(count_insiden))
+        .replace("__COUNT_INSIDEN_BARU__", str(count_insiden_baru))
+        .replace("__COUNT_KOMENTAR__", str(count_komentar))
+        .replace("__PCT_NEGATIF__", html_escape(pct_negatif))
+        .replace("__OPTIONS_TOPIK__", _select_options(INSIDEN_TOPIK))
+        .replace("__OPTIONS_STATUS__", _select_options(INSIDEN_STATUS))
+        .replace("__OPTIONS_SENTIMEN__", _select_options(tuple(reversed(SENTIMEN_VALUES))))
+        .replace("__ACTIVE_TAB__", "komentar" if active_tab == "komentar" else "insiden")
     )
 
 
@@ -2588,6 +2562,7 @@ async def add_komentar(
             f"Komentar dari '{sumber.strip()}' berhasil ditambahkan.",
             fetch_insiden(),
             fetch_komentar_terklasifikasi(),
+            active_tab="komentar",
         )
     )
 

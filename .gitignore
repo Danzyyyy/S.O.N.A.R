@@ -35,3 +35,29 @@ prompt_*.md
 .pytest_cache/
 .coverage
 htmlcov/
+
+# Backup lokal sebelum edit (M21/M24/UI)
+*.bak-*
+
+# Log build/evaluasi lokal
+*.log
+
+# Scratch build/cek sekali pakai di root repo
+/build_*.ps1
+/check_*.py
+/m14_*.py
+/m21_*.py
+/m24_*.py
+/m24_*.ps1
+/m24_pilot_results.json
+/prepull_*.ps1
+
+# Data lokal hasil upload & backup kerja
+data/uploads/
+.docker-nocreds/
+.m24-backup-*/
+
+# SOP dummy/uji, bukan knowledge base resmi
+knowledge-base/contoh-sop-keamanan-siber.md
+knowledge-base/contoh-sop-upload.md
+knowledge-base/sop-uji-upload-sonar.md

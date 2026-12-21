@@ -1,0 +1,1553 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>S.O.N.A.R — Data Operasional</title>
+    <!--
+      Template halaman Data Operasional S.O.N.A.R (Modul 23).
+      Dibaca sekali dan di-cache melalui _load_data_ops_html_template() di app/main.py.
+      Placeholder dinamis yang diganti oleh _render_data_ops_page():
+        __MESSAGE_HTML__        : Banner/toast sukses setelah POST (atau string kosong)
+        __COUNT_INSIDEN__       : Total baris insiden
+        __COUNT_INSIDEN_BARU__  : Jumlah insiden dengan status_penanganan == "baru"
+        __COUNT_KOMENTAR__      : Total baris komentar terklasifikasi
+        __PCT_NEGATIF__         : Persentase komentar bersentimen negatif (mis. "58%")
+        __ROWS_INSIDEN__        : Baris <tr> tabel insiden (semua nilai sudah html_escape)
+        __ROWS_KOMENTAR__       : Baris <tr> tabel komentar (semua nilai sudah html_escape)
+        __OPTIONS_TOPIK__       : <option> dari konstanta INSIDEN_TOPIK
+        __OPTIONS_STATUS__      : <option> dari konstanta INSIDEN_STATUS
+        __OPTIONS_SENTIMEN__    : <option> dari konstanta SENTIMEN_VALUES
+        __ACTIVE_TAB__          : "insiden" atau "komentar"
+    -->
+
+    <!-- Prevent Theme Flash (FOUC) before CSS renders — sama persis dengan ui.html -->
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('sonar_theme');
+                var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+                if (saved === 'dark' || (!saved && prefersDark)) {
+                    document.documentElement.classList.add('dark');
+                } else {
+                    document.documentElement.classList.remove('dark');
+                }
+            } catch (e) {}
+        })();
+    </script>
+
+    <!-- Google Fonts: Inter -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+
+    <!-- Pinned Lucide Icons (versi sama persis dengan app/ui.html) -->
+    <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
+
+    <style>
+        /* ==========================================================
+           DESIGN TOKENS — LIGHT MODE (DISALIN DARI app/ui.html)
+           ========================================================== */
+        :root {
+            --background:
+                radial-gradient(circle at 96% 42%, rgba(255, 214, 194, 0.52) 0%, rgba(255, 214, 194, 0) 46%),
+                radial-gradient(circle at 52% 14%, rgba(225, 222, 250, 0.48) 0%, rgba(225, 222, 250, 0) 50%),
+                linear-gradient(112deg, #F5F6FA 0%, #F3F2FA 52%, #FBF2EC 100%);
+            --bg-solid: #F5F6FA;
+            --surface: #FFFFFF;
+            --surface-panel: rgba(255, 255, 255, 0.72);
+            --surface-inner: rgba(255, 255, 255, 0.88);
+            --surface-elevated: #FFFFFF;
+            --surface-hover: #F3F5FA;
+            --surface-active: #EDF0F8;
+            --surface-preview: #F3F4F8;
+            --surface-preview-sheet: #FFFFFF;
+            --surface-muted: #F4F5F9;
+
+            --border: #E7E9F2;
+            --border-subtle: #EEF0F6;
+            --border-strong: #D6DBE8;
+
+            --text-primary: #171923;
+            --text-secondary: #7B8090;
+            --text-muted: #9CA2B2;
+
+            --accent: #5B7CFA;
+            --accent-hover: #496BF2;
+            --accent-soft: rgba(91, 124, 250, 0.11);
+            --accent-border: rgba(91, 124, 250, 0.28);
+            --accent-shadow: 0 6px 16px rgba(91, 124, 250, 0.30);
+
+            --shadow: 0 18px 46px rgba(23, 25, 35, 0.055), 0 2px 8px rgba(23, 25, 35, 0.025);
+            --shadow-card: 0 2px 10px rgba(23, 25, 35, 0.032), 0 1px 2px rgba(23, 25, 35, 0.02);
+            --shadow-card-hover: 0 12px 28px rgba(23, 25, 35, 0.075), 0 3px 8px rgba(23, 25, 35, 0.03);
+
+            /* Pastel Category Chips */
+            --chip-product-bg: #E0F0EF;
+            --chip-product-text: #2F686A;
+            --chip-marketing-bg: #E2F4EA;
+            --chip-marketing-text: #247248;
+            --chip-operations-bg: #F5ECE3;
+            --chip-operations-text: #845834;
+            --chip-engineering-bg: #EAEFFE;
+            --chip-engineering-text: #425BC7;
+            --chip-support-bg: #F2EAF8;
+            --chip-support-text: #6E4296;
+
+            /* Quick Action Icon Chips */
+            --qa-blue-bg: #EEF3FF;
+            --qa-blue-text: #5B7CFA;
+            --qa-green-bg: #E7F7EE;
+            --qa-green-text: #269B5F;
+            --qa-orange-bg: #FFF1E3;
+            --qa-orange-text: #DF7B2A;
+            --qa-slate-bg: #EFF2F7;
+            --qa-slate-text: #64748B;
+
+            /* Status */
+            --status-online: #22C55E;
+            --status-offline: #EF4444;
+            --status-warn: #F59E0B;
+            --danger: #E5484D;
+            --danger-soft: rgba(229, 72, 77, 0.10);
+
+            /* Toast Success (Light) */
+            --toast-success-bg: #E7F7EE;
+            --toast-success-border: rgba(34, 197, 94, 0.42);
+            --toast-success-text: #166534;
+
+            /* Scrollbar */
+            --scrollbar-thumb: rgba(23, 25, 35, 0.14);
+            --scrollbar-thumb-hover: rgba(23, 25, 35, 0.26);
+
+            /* Radii & Layout */
+            --rail-width: 64px;
+            --sidebar-width: 260px;
+            --radius-shell: 22px;
+            --radius-panel: 20px;
+            --radius-card: 16px;
+            --radius-control: 12px;
+        }
+
+        /* ==========================================================
+           DESIGN TOKENS — DARK MODE (DISALIN DARI app/ui.html)
+           ========================================================== */
+        html.dark {
+            --background:
+                radial-gradient(circle at 95% 42%, rgba(96, 62, 44, 0.25) 0%, rgba(96, 62, 44, 0) 48%),
+                radial-gradient(circle at 46% 12%, rgba(44, 62, 118, 0.30) 0%, rgba(44, 62, 118, 0) 52%),
+                linear-gradient(120deg, #0B0D12 0%, #0F111A 54%, #12141D 100%);
+            --bg-solid: #0B0D12;
+            --surface: #141722;
+            --surface-panel: rgba(20, 23, 34, 0.92);
+            --surface-inner: rgba(22, 25, 36, 0.94);
+            --surface-elevated: #1A1E2A;
+            --surface-hover: #202635;
+            --surface-active: #232A3C;
+            --surface-preview: #131722;
+            --surface-preview-sheet: #1C2130;
+            --surface-muted: #181C28;
+
+            --border: rgba(255, 255, 255, 0.08);
+            --border-subtle: rgba(255, 255, 255, 0.055);
+            --border-strong: rgba(255, 255, 255, 0.14);
+
+            --text-primary: #F4F6FB;
+            --text-secondary: #9AA3B2;
+            --text-muted: #6E778B;
+
+            --accent: #7C8CFF;
+            --accent-hover: #8E9CFF;
+            --accent-soft: rgba(124, 140, 255, 0.15);
+            --accent-border: rgba(124, 140, 255, 0.32);
+            --accent-shadow: 0 6px 18px rgba(124, 140, 255, 0.26);
+
+            --shadow: 0 20px 54px rgba(0, 0, 0, 0.45), 0 2px 10px rgba(0, 0, 0, 0.28);
+            --shadow-card: 0 3px 12px rgba(0, 0, 0, 0.22);
+            --shadow-card-hover: 0 14px 32px rgba(0, 0, 0, 0.38);
+
+            /* Transparent Pastel Category Chips */
+            --chip-product-bg: rgba(56, 189, 178, 0.15);
+            --chip-product-text: #7BE3D9;
+            --chip-marketing-bg: rgba(52, 211, 153, 0.14);
+            --chip-marketing-text: #7CE7BE;
+            --chip-operations-bg: rgba(251, 146, 60, 0.15);
+            --chip-operations-text: #FBC08A;
+            --chip-engineering-bg: rgba(124, 140, 255, 0.16);
+            --chip-engineering-text: #AAB6FF;
+            --chip-support-bg: rgba(192, 132, 252, 0.15);
+            --chip-support-text: #D9B4FF;
+
+            /* Quick Action Icon Chips */
+            --qa-blue-bg: rgba(124, 140, 255, 0.16);
+            --qa-blue-text: #9AA7FF;
+            --qa-green-bg: rgba(52, 211, 153, 0.15);
+            --qa-green-text: #6EE7B7;
+            --qa-orange-bg: rgba(251, 146, 60, 0.16);
+            --qa-orange-text: #FDBA74;
+            --qa-slate-bg: rgba(148, 163, 184, 0.14);
+            --qa-slate-text: #CBD5E1;
+
+            --danger: #F87171;
+            --danger-soft: rgba(248, 113, 113, 0.14);
+
+            --toast-success-bg: rgba(34, 197, 94, 0.12);
+            --toast-success-border: rgba(34, 197, 94, 0.40);
+            --toast-success-text: #BBF7D0;
+
+            --scrollbar-thumb: rgba(255, 255, 255, 0.13);
+            --scrollbar-thumb-hover: rgba(255, 255, 255, 0.24);
+        }
+
+        /* ==========================================================
+           BASE & SHELL
+           ========================================================== */
+        *, *::before, *::after {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+        }
+
+        html, body {
+            min-height: 100%;
+            font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            -webkit-font-smoothing: antialiased;
+            -moz-osx-font-smoothing: grayscale;
+            background: var(--bg-solid);
+            color: var(--text-primary);
+        }
+
+        body {
+            background: var(--background);
+            background-attachment: fixed;
+            padding: 16px;
+        }
+
+        html.theme-ready body,
+        html.theme-ready .rail,
+        html.theme-ready .side,
+        html.theme-ready .card,
+        html.theme-ready .btn,
+        html.theme-ready .search,
+        html.theme-ready .select,
+        html.theme-ready .field input,
+        html.theme-ready .field select,
+        html.theme-ready .seg {
+            transition: background-color 200ms ease, border-color 200ms ease, color 200ms ease, box-shadow 200ms ease;
+        }
+
+        button, input, select, textarea {
+            font-family: inherit;
+        }
+
+        .shell {
+            display: flex;
+            gap: 14px;
+            max-width: 1440px;
+            margin: 0 auto;
+            align-items: flex-start;
+        }
+
+        /* ==========================================================
+           1. ICON RAIL (64px)
+           ========================================================== */
+        .rail {
+            width: var(--rail-width);
+            flex: 0 0 var(--rail-width);
+            background: var(--surface-panel);
+            backdrop-filter: blur(18px);
+            -webkit-backdrop-filter: blur(18px);
+            border: 1px solid var(--border);
+            border-radius: var(--radius-shell);
+            padding: 14px 0;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 8px;
+            box-shadow: var(--shadow);
+            position: sticky;
+            top: 16px;
+            min-height: calc(100vh - 32px);
+        }
+
+        .rail-logo {
+            width: 40px;
+            height: 40px;
+            border-radius: 12px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            color: var(--accent);
+            background: var(--accent-soft);
+            border: 1px solid var(--accent-border);
+            margin-bottom: 8px;
+            text-decoration: none;
+        }
+
+        .rail-btn {
+            width: 42px;
+            height: 42px;
+            border-radius: 12px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            color: var(--text-secondary);
+            background: transparent;
+            border: 1px solid transparent;
+            text-decoration: none;
+            cursor: pointer;
+            transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+        }
+
+        .rail-btn:hover {
+            background: var(--surface-hover);
+            color: var(--text-primary);
+        }
+
+        .rail-btn.active {
+            background: var(--accent);
+            color: #FFFFFF;
+            box-shadow: var(--accent-shadow);
+        }
+
+        .rail-spacer {
+            flex: 1;
+        }
+
+        /* Theme Toggle Icon Switching */
+        .icon-sun { display: none; }
+        .icon-moon { display: inline-flex; }
+        html.dark .icon-sun { display: inline-flex; }
+        html.dark .icon-moon { display: none; }
+
+        /* ==========================================================
+           2. SIDEBAR (260px)
+           ========================================================== */
+        .side {
+            width: var(--sidebar-width);
+            flex: 0 0 var(--sidebar-width);
+            background: var(--surface-panel);
+            backdrop-filter: blur(18px);
+            -webkit-backdrop-filter: blur(18px);
+            border: 1px solid var(--border);
+            border-radius: var(--radius-shell);
+            padding: 16px 14px;
+            box-shadow: var(--shadow);
+            position: sticky;
+            top: 16px;
+        }
+
+        .ws-card {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            padding: 10px 11px;
+            border: 1px solid var(--border);
+            border-radius: var(--radius-card);
+            background: var(--surface-inner);
+            margin-bottom: 16px;
+        }
+
+        .ws-avatar {
+            width: 34px;
+            height: 34px;
+            border-radius: 10px;
+            background: var(--qa-blue-bg);
+            color: var(--qa-blue-text);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-weight: 800;
+            font-size: 14px;
+            flex-shrink: 0;
+        }
+
+        .ws-title {
+            font-size: 13.5px;
+            font-weight: 700;
+            color: var(--text-primary);
+            line-height: 1.25;
+        }
+
+        .ws-sub {
+            font-size: 11.5px;
+            color: var(--text-secondary);
+        }
+
+        .side-label {
+            font-size: 11px;
+            font-weight: 700;
+            letter-spacing: 0.08em;
+            text-transform: uppercase;
+            color: var(--text-muted);
+            margin: 14px 8px 8px;
+        }
+
+        .nav-item {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            padding: 9px 11px;
+            border-radius: var(--radius-control);
+            color: var(--text-secondary);
+            font-size: 13.5px;
+            font-weight: 500;
+            text-decoration: none;
+            border: 1px solid transparent;
+            transition: background 0.15s ease, color 0.15s ease;
+        }
+
+        .nav-item:hover {
+            background: var(--surface-hover);
+            color: var(--text-primary);
+        }
+
+        .nav-item.active {
+            background: var(--surface-active);
+            color: var(--text-primary);
+            font-weight: 600;
+            border-color: var(--border);
+        }
+
+        .nav-item-ext {
+            margin-left: auto;
+            color: var(--text-muted);
+        }
+
+        .status-list {
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+        }
+
+        .status-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            padding: 7px 10px;
+            border-radius: 10px;
+            font-size: 12.5px;
+            color: var(--text-secondary);
+            background: var(--surface-inner);
+            border: 1px solid var(--border-subtle);
+        }
+
+        .status-left {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            font-weight: 500;
+            color: var(--text-primary);
+        }
+
+        .status-dot {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            background: var(--text-muted);
+            flex-shrink: 0;
+        }
+
+        .status-dot.online { background: var(--status-online); box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.18); }
+        .status-dot.offline { background: var(--status-offline); }
+        .status-dot.warn { background: var(--status-warn); }
+
+        .status-val {
+            font-size: 11px;
+            color: var(--text-muted);
+            max-width: 115px;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+
+        .side-note {
+            font-size: 12px;
+            color: var(--text-muted);
+            line-height: 1.6;
+            padding: 8px 10px;
+            border-radius: 12px;
+            background: var(--surface-muted);
+            border: 1px solid var(--border-subtle);
+        }
+
+        /* ==========================================================
+           MAIN CONTENT AREA
+           ========================================================== */
+        main {
+            flex: 1;
+            min-width: 0;
+            display: flex;
+            flex-direction: column;
+            gap: 14px;
+        }
+
+        .card {
+            background: var(--surface-panel);
+            backdrop-filter: blur(18px);
+            -webkit-backdrop-filter: blur(18px);
+            border: 1px solid var(--border);
+            border-radius: var(--radius-panel);
+            box-shadow: var(--shadow);
+        }
+
+        /* 3. HEADER CARD */
+        .head-card {
+            padding: 20px 22px;
+            display: flex;
+            align-items: flex-start;
+            justify-content: space-between;
+            gap: 16px;
+            flex-wrap: wrap;
+        }
+
+        .crumb {
+            font-size: 11.5px;
+            font-weight: 700;
+            letter-spacing: 0.06em;
+            color: var(--text-muted);
+            text-transform: uppercase;
+        }
+
+        .head-card h1 {
+            font-size: 25px;
+            font-weight: 800;
+            color: var(--text-primary);
+            margin: 4px 0 6px;
+            letter-spacing: -0.02em;
+        }
+
+        .head-desc {
+            font-size: 13.5px;
+            color: var(--text-secondary);
+            max-width: 650px;
+            line-height: 1.55;
+        }
+
+        .head-actions {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            flex-wrap: wrap;
+        }
+
+        .btn {
+            border: 1px solid var(--border-strong);
+            background: var(--surface-elevated);
+            color: var(--text-primary);
+            font-size: 13px;
+            font-weight: 600;
+            padding: 9px 15px;
+            border-radius: var(--radius-control);
+            cursor: pointer;
+            text-decoration: none;
+            display: inline-flex;
+            align-items: center;
+            gap: 7px;
+            transition: background 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
+        }
+
+        .btn:hover {
+            background: var(--surface-hover);
+        }
+
+        .btn.primary {
+            background: var(--accent);
+            border-color: var(--accent);
+            color: #FFFFFF;
+            box-shadow: var(--accent-shadow);
+        }
+
+        .btn.primary:hover {
+            background: var(--accent-hover);
+            border-color: var(--accent-hover);
+        }
+
+        /* 7. TOAST / BANNER SUKSES */
+        .toast-banner {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            background: var(--toast-success-bg);
+            border: 1px solid var(--toast-success-border);
+            color: var(--toast-success-text);
+            border-radius: var(--radius-card);
+            padding: 12px 16px;
+            font-size: 13.5px;
+            font-weight: 500;
+            box-shadow: var(--shadow-card);
+        }
+
+        .toast-banner-left {
+            display: inline-flex;
+            align-items: center;
+            gap: 9px;
+        }
+
+        .toast-close {
+            background: transparent;
+            border: none;
+            color: inherit;
+            cursor: pointer;
+            opacity: 0.75;
+            display: inline-flex;
+            padding: 2px;
+            border-radius: 6px;
+        }
+
+        .toast-close:hover {
+            opacity: 1;
+        }
+
+        /* 4. STAT CARDS */
+        .stats-grid {
+            display: grid;
+            grid-template-columns: repeat(4, minmax(0, 1fr));
+            gap: 14px;
+        }
+
+        .stat-card {
+            padding: 16px 18px;
+        }
+
+        .stat-lbl {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            font-size: 12.5px;
+            font-weight: 600;
+            color: var(--text-secondary);
+        }
+
+        .stat-ic {
+            width: 28px;
+            height: 28px;
+            border-radius: 9px;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            flex-shrink: 0;
+        }
+
+        .stat-ic.blue { background: var(--qa-blue-bg); color: var(--qa-blue-text); }
+        .stat-ic.orange { background: var(--qa-orange-bg); color: var(--qa-orange-text); }
+        .stat-ic.purple { background: var(--chip-support-bg); color: var(--chip-support-text); }
+        .stat-ic.green { background: var(--qa-green-bg); color: var(--qa-green-text); }
+
+        .stat-num {
+            font-size: 28px;
+            font-weight: 800;
+            color: var(--text-primary);
+            margin: 8px 0 2px;
+            letter-spacing: -0.02em;
+        }
+
+        .stat-sub {
+            font-size: 12px;
+            color: var(--text-muted);
+        }
+
+        /* 5 + 6 CONTENT GRID (TABLE + STICKY FORM) */
+        .content-grid {
+            display: grid;
+            grid-template-columns: minmax(0, 1fr) 360px;
+            gap: 14px;
+            align-items: start;
+        }
+
+        /* TABS & TOOLBAR */
+        .tabs {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            padding: 14px 16px 0;
+        }
+
+        .tab-btn {
+            padding: 8px 15px;
+            border-radius: 999px;
+            font-size: 13px;
+            font-weight: 600;
+            color: var(--text-secondary);
+            background: transparent;
+            border: 1px solid transparent;
+            cursor: pointer;
+            display: inline-flex;
+            align-items: center;
+            gap: 7px;
+            transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+        }
+
+        .tab-btn:hover {
+            color: var(--text-primary);
+            background: var(--surface-hover);
+        }
+
+        .tab-btn.active {
+            background: var(--accent-soft);
+            color: var(--accent);
+            border-color: var(--accent-border);
+        }
+
+        .tab-badge {
+            font-size: 11px;
+            font-weight: 700;
+            padding: 1px 7px;
+            border-radius: 999px;
+            background: var(--surface-muted);
+            color: var(--text-secondary);
+        }
+
+        .tab-btn.active .tab-badge {
+            background: var(--accent);
+            color: #FFFFFF;
+        }
+
+        .toolbar {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            padding: 14px 16px;
+            flex-wrap: wrap;
+        }
+
+        .search {
+            flex: 1;
+            min-width: 190px;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            background: var(--surface-inner);
+            border: 1px solid var(--border);
+            border-radius: var(--radius-control);
+            padding: 0 12px;
+            color: var(--text-muted);
+        }
+
+        .search:focus-within {
+            border-color: var(--accent-border);
+            box-shadow: 0 0 0 3px var(--accent-soft);
+        }
+
+        .search input {
+            flex: 1;
+            min-width: 0;
+            background: transparent;
+            border: none;
+            outline: none;
+            color: var(--text-primary);
+            font-size: 13.5px;
+            padding: 9px 0;
+        }
+
+        .search input::placeholder {
+            color: var(--text-muted);
+        }
+
+        .select {
+            background: var(--surface-inner);
+            border: 1px solid var(--border);
+            border-radius: var(--radius-control);
+            color: var(--text-primary);
+            font-size: 13px;
+            font-weight: 500;
+            padding: 9px 11px;
+            outline: none;
+            cursor: pointer;
+        }
+
+        .select:focus {
+            border-color: var(--accent-border);
+            box-shadow: 0 0 0 3px var(--accent-soft);
+        }
+
+        .btn-reset-filter {
+            padding: 8px 11px;
+            font-size: 12px;
+            font-weight: 600;
+            border-radius: var(--radius-control);
+            border: 1px solid var(--border);
+            background: var(--surface-muted);
+            color: var(--text-secondary);
+            cursor: pointer;
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+        }
+
+        .btn-reset-filter:hover {
+            color: var(--text-primary);
+            background: var(--surface-hover);
+        }
+
+        /* TABLE */
+        .tbl-wrap {
+            overflow-x: auto;
+            padding: 0 8px 8px;
+        }
+
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 13px;
+        }
+
+        th {
+            text-align: left;
+            color: var(--text-muted);
+            font-size: 11px;
+            font-weight: 700;
+            letter-spacing: 0.06em;
+            text-transform: uppercase;
+            padding: 10px 12px;
+            border-bottom: 1px solid var(--border);
+            white-space: nowrap;
+        }
+
+        td {
+            padding: 11px 12px;
+            border-bottom: 1px solid var(--border-subtle);
+            color: var(--text-secondary);
+            vertical-align: top;
+            line-height: 1.45;
+        }
+
+        td strong {
+            color: var(--text-primary);
+            font-weight: 600;
+        }
+
+        tbody tr:hover td {
+            background: var(--surface-hover);
+        }
+
+        .empty-row td {
+            text-align: center;
+            padding: 26px 12px;
+            color: var(--text-muted);
+        }
+
+        /* CHIPS (STATUS & SENTIMEN) */
+        .chip {
+            display: inline-flex;
+            align-items: center;
+            padding: 3px 10px;
+            border-radius: 999px;
+            font-size: 11.5px;
+            font-weight: 700;
+            white-space: nowrap;
+        }
+
+        .chip.orange { background: var(--qa-orange-bg); color: var(--qa-orange-text); }
+        .chip.blue { background: var(--chip-engineering-bg); color: var(--chip-engineering-text); }
+        .chip.green { background: var(--chip-marketing-bg); color: var(--chip-marketing-text); }
+        .chip.slate { background: var(--qa-slate-bg); color: var(--qa-slate-text); }
+        .chip.red { background: var(--danger-soft); color: var(--danger); }
+
+        .tbl-foot {
+            padding: 12px 16px;
+            border-top: 1px solid var(--border-subtle);
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            flex-wrap: wrap;
+            font-size: 12px;
+            color: var(--text-muted);
+        }
+
+        /* 6. STICKY FORM PANEL */
+        .form-card {
+            padding: 18px;
+            position: sticky;
+            top: 16px;
+        }
+
+        .form-card h2 {
+            font-size: 16px;
+            font-weight: 700;
+            color: var(--text-primary);
+        }
+
+        .form-desc {
+            font-size: 12.5px;
+            color: var(--text-secondary);
+            margin: 4px 0 14px;
+            line-height: 1.5;
+        }
+
+        .form-tabs {
+            display: flex;
+            gap: 6px;
+            margin-bottom: 14px;
+            padding: 4px;
+            border-radius: var(--radius-control);
+            background: var(--surface-muted);
+            border: 1px solid var(--border-subtle);
+        }
+
+        .form-tab-btn {
+            flex: 1;
+            padding: 7px 10px;
+            border-radius: 9px;
+            border: none;
+            background: transparent;
+            color: var(--text-secondary);
+            font-size: 12.5px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: background 0.15s ease, color 0.15s ease;
+        }
+
+        .form-tab-btn.active {
+            background: var(--surface);
+            color: var(--text-primary);
+            box-shadow: var(--shadow-card);
+        }
+
+        .field {
+            margin-bottom: 12px;
+        }
+
+        .field label {
+            display: block;
+            font-size: 12px;
+            font-weight: 600;
+            color: var(--text-secondary);
+            margin-bottom: 6px;
+        }
+
+        .field input,
+        .field select {
+            width: 100%;
+            background: var(--surface-inner);
+            border: 1px solid var(--border);
+            border-radius: var(--radius-control);
+            color: var(--text-primary);
+            font-size: 13.5px;
+            padding: 9px 11px;
+            outline: none;
+        }
+
+        .field input:focus,
+        .field select:focus {
+            border-color: var(--accent-border);
+            box-shadow: 0 0 0 3px var(--accent-soft);
+        }
+
+        .row2 {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 10px;
+        }
+
+        /* SEGMENTED CONTROL SENTIMEN */
+        .seg {
+            display: flex;
+            background: var(--surface-inner);
+            border: 1px solid var(--border);
+            border-radius: var(--radius-control);
+            padding: 3px;
+            gap: 3px;
+        }
+
+        .seg button {
+            flex: 1;
+            border: none;
+            background: transparent;
+            color: var(--text-secondary);
+            font-size: 12px;
+            font-weight: 600;
+            padding: 7px 0;
+            border-radius: 9px;
+            cursor: pointer;
+            transition: background 0.15s ease, color 0.15s ease;
+        }
+
+        .seg button.on-neg { background: var(--danger-soft); color: var(--danger); }
+        .seg button.on-neu { background: var(--qa-slate-bg); color: var(--qa-slate-text); }
+        .seg button.on-pos { background: var(--chip-marketing-bg); color: var(--chip-marketing-text); }
+
+        .btn-submit {
+            width: 100%;
+            justify-content: center;
+            padding: 11px;
+            font-size: 13.5px;
+            margin-top: 4px;
+        }
+
+        .hidden {
+            display: none !important;
+        }
+
+        /* ==========================================================
+           RESPONSIVE BREAKPOINTS (SESUAI WIREFRAME)
+           ========================================================== */
+        @media (max-width: 1100px) {
+            .side {
+                display: none;
+            }
+            .content-grid {
+                grid-template-columns: 1fr;
+            }
+            .stats-grid {
+                grid-template-columns: repeat(2, minmax(0, 1fr));
+            }
+            .form-card {
+                position: static;
+            }
+        }
+
+        @media (max-width: 640px) {
+            body {
+                padding: 10px;
+            }
+            .rail {
+                display: none;
+            }
+            .stats-grid {
+                grid-template-columns: repeat(2, minmax(0, 1fr));
+            }
+            .row2 {
+                grid-template-columns: 1fr;
+            }
+            .head-card {
+                padding: 16px;
+            }
+        }
+    </style>
+</head>
+<body>
+    <div class="shell">
+        <!-- 1. ICON RAIL (64px) -->
+        <nav class="rail" aria-label="Workspace tools">
+            <a class="rail-logo" href="/" title="S.O.N.A.R Workspace" aria-label="S.O.N.A.R Home">
+                <svg width="24" height="24" viewBox="0 0 28 28" fill="none" aria-hidden="true">
+                    <circle cx="14" cy="4.2" r="2.2" fill="currentColor"/>
+                    <circle cx="20.9" cy="7.1" r="2.2" fill="currentColor" fill-opacity="0.88"/>
+                    <circle cx="23.8" cy="14" r="2.2" fill="currentColor" fill-opacity="0.76"/>
+                    <circle cx="20.9" cy="20.9" r="2.2" fill="currentColor" fill-opacity="0.64"/>
+                    <circle cx="14" cy="23.8" r="2.2" fill="currentColor" fill-opacity="0.54"/>
+                    <circle cx="7.1" cy="20.9" r="2.2" fill="currentColor" fill-opacity="0.68"/>
+                    <circle cx="4.2" cy="14" r="2.2" fill="currentColor" fill-opacity="0.82"/>
+                    <circle cx="7.1" cy="7.1" r="2.2" fill="currentColor" fill-opacity="0.92"/>
+                </svg>
+            </a>
+            <a class="rail-btn" href="/" title="Chat AI" aria-label="Chat AI">
+                <i data-lucide="message-square" style="width:18px; height:18px;"></i>
+            </a>
+            <a class="rail-btn" href="/#kb-section" title="Dashboard & Knowledge Base" aria-label="Dashboard">
+                <i data-lucide="layout-grid" style="width:18px; height:18px;"></i>
+            </a>
+            <a class="rail-btn active" href="/data-operasional" title="Data Operasional" aria-label="Data Operasional" aria-current="page">
+                <i data-lucide="database" style="width:18px; height:18px;"></i>
+            </a>
+            <a class="rail-btn" href="http://localhost:5601" target="_blank" rel="noopener" title="OpenSearch Dashboards" aria-label="OpenSearch Dashboards">
+                <i data-lucide="layout-dashboard" style="width:18px; height:18px;"></i>
+            </a>
+            <div class="rail-spacer"></div>
+            <button class="rail-btn" id="theme-toggle-btn" type="button" onclick="toggleTheme()" title="Ganti tema Light / Dark" aria-label="Toggle dark mode">
+                <span class="icon-moon"><i data-lucide="moon" style="width:18px; height:18px;"></i></span>
+                <span class="icon-sun"><i data-lucide="sun" style="width:18px; height:18px;"></i></span>
+            </button>
+            <a class="rail-btn" href="/docs" target="_blank" rel="noopener" title="Swagger API Docs" aria-label="Swagger API Docs">
+                <i data-lucide="book-open" style="width:18px; height:18px;"></i>
+            </a>
+        </nav>
+
+        <!-- 2. SIDEBAR -->
+        <aside class="side" aria-label="Navigasi Data Operasional">
+            <div class="ws-card">
+                <div class="ws-avatar">S</div>
+                <div>
+                    <div class="ws-title">S.O.N.A.R</div>
+                    <div class="ws-sub">Workspace operasional</div>
+                </div>
+            </div>
+
+            <div class="side-label">Menu</div>
+            <nav>
+                <a class="nav-item" href="/">
+                    <i data-lucide="message-square" style="width:16px; height:16px;"></i>
+                    <span>Chat</span>
+                </a>
+                <a class="nav-item active" href="/data-operasional" aria-current="page">
+                    <i data-lucide="database" style="width:16px; height:16px;"></i>
+                    <span>Data Operasional</span>
+                </a>
+                <a class="nav-item" href="/#kb-section">
+                    <i data-lucide="library" style="width:16px; height:16px;"></i>
+                    <span>Knowledge Base</span>
+                </a>
+                <a class="nav-item" href="http://localhost:5601" target="_blank" rel="noopener">
+                    <i data-lucide="layout-dashboard" style="width:16px; height:16px;"></i>
+                    <span>OpenSearch Dashboards</span>
+                    <i data-lucide="external-link" class="nav-item-ext" style="width:13px; height:13px;"></i>
+                </a>
+            </nav>
+
+            <div class="side-label">Status Sistem</div>
+            <div class="status-list">
+                <div class="status-row">
+                    <span class="status-left"><span class="status-dot online" id="pg-dot"></span>PostgreSQL</span>
+                    <span class="status-val" id="pg-state">terhubung</span>
+                </div>
+                <div class="status-row">
+                    <span class="status-left"><span class="status-dot" id="langfuse-dot"></span>Langfuse</span>
+                    <span class="status-val" id="langfuse-state">memeriksa...</span>
+                </div>
+                <div class="status-row">
+                    <span class="status-left"><span class="status-dot" id="gemini-dot"></span>Gemini</span>
+                    <span class="status-val" id="gemini-state">memeriksa...</span>
+                </div>
+            </div>
+
+            <div class="side-label">Catatan</div>
+            <p class="side-note">
+                Data di halaman ini dibaca SQL tool (M25) dan agent (M24). Bukan knowledge base SOP.
+            </p>
+        </aside>
+
+        <!-- MAIN -->
+        <main>
+            <!-- 3. HEADER CARD -->
+            <section class="card head-card">
+                <div>
+                    <div class="crumb">S.O.N.A.R / DATA OPERASIONAL</div>
+                    <h1>Data Operasional</h1>
+                    <p class="head-desc">
+                        Insiden dan komentar terklasifikasi dari PostgreSQL. Tambah data lewat form, pantau serta filter daftarnya di tabel dalam satu workspace.
+                    </p>
+                </div>
+                <div class="head-actions">
+                    <a class="btn" href="/docs" target="_blank" rel="noopener">
+                        <i data-lucide="book-open" style="width:15px; height:15px;"></i>
+                        <span>Dokumentasi API</span>
+                    </a>
+                    <button class="btn primary" type="button" onclick="focusInsidenForm()">
+                        <i data-lucide="plus" style="width:15px; height:15px;"></i>
+                        <span>Tambah Insiden</span>
+                    </button>
+                </div>
+            </section>
+
+            <!-- 7. TOAST SUKSES -->
+            __MESSAGE_HTML__
+
+            <!-- 4. STAT CARDS -->
+            <section class="stats-grid" aria-label="Ringkasan Data Operasional">
+                <div class="card stat-card">
+                    <div class="stat-lbl">
+                        <span class="stat-ic blue"><i data-lucide="database" style="width:15px; height:15px;"></i></span>
+                        <span>Total Insiden</span>
+                    </div>
+                    <div class="stat-num" id="stat-total-insiden">__COUNT_INSIDEN__</div>
+                    <div class="stat-sub">dari tabel insiden</div>
+                </div>
+                <div class="card stat-card">
+                    <div class="stat-lbl">
+                        <span class="stat-ic orange"><i data-lucide="alert-triangle" style="width:15px; height:15px;"></i></span>
+                        <span>Status Baru</span>
+                    </div>
+                    <div class="stat-num" id="stat-insiden-baru">__COUNT_INSIDEN_BARU__</div>
+                    <div class="stat-sub">belum diinvestigasi</div>
+                </div>
+                <div class="card stat-card">
+                    <div class="stat-lbl">
+                        <span class="stat-ic purple"><i data-lucide="message-square" style="width:15px; height:15px;"></i></span>
+                        <span>Komentar Terklasifikasi</span>
+                    </div>
+                    <div class="stat-num" id="stat-total-komentar">__COUNT_KOMENTAR__</div>
+                    <div class="stat-sub">dari tabel komentar</div>
+                </div>
+                <div class="card stat-card">
+                    <div class="stat-lbl">
+                        <span class="stat-ic green"><i data-lucide="trending-down" style="width:15px; height:15px;"></i></span>
+                        <span>Sentimen Negatif</span>
+                    </div>
+                    <div class="stat-num" id="stat-pct-negatif">__PCT_NEGATIF__</div>
+                    <div class="stat-sub">dari seluruh komentar</div>
+                </div>
+            </section>
+
+            <!-- 5 + 6 CONTENT GRID -->
+            <div class="content-grid">
+                <!-- 5. TABEL DENGAN TAB + TOOLBAR FILTER CLIENT-SIDE -->
+                <section class="card" aria-label="Tabel Data Operasional">
+                    <div class="tabs" role="tablist">
+                        <button class="tab-btn active" id="tab-tbl-insiden" type="button" role="tab" aria-selected="true" onclick="switchTableTab('insiden')">
+                            <span>Insiden</span>
+                            <span class="tab-badge">__COUNT_INSIDEN__</span>
+                        </button>
+                        <button class="tab-btn" id="tab-tbl-komentar" type="button" role="tab" aria-selected="false" onclick="switchTableTab('komentar')">
+                            <span>Komentar Terklasifikasi</span>
+                            <span class="tab-badge">__COUNT_KOMENTAR__</span>
+                        </button>
+                    </div>
+
+                    <div class="toolbar">
+                        <div class="search">
+                            <i data-lucide="search" style="width:15px; height:15px; flex-shrink:0;"></i>
+                            <input type="text" id="filter-search" placeholder="Cari topik, platform, username, ringkasan..." autocomplete="off" aria-label="Cari data tabel">
+                        </div>
+                        <select class="select" id="filter-status" aria-label="Filter status penanganan">
+                            <option value="">Semua status</option>
+                            __OPTIONS_STATUS__
+                        </select>
+                        <select class="select" id="filter-sentimen" aria-label="Filter sentimen">
+                            <option value="">Semua sentimen</option>
+                            __OPTIONS_SENTIMEN__
+                        </select>
+                        <button class="btn-reset-filter hidden" id="btn-reset-filter" type="button" onclick="resetFilters()">
+                            <i data-lucide="x" style="width:13px; height:13px;"></i>
+                            <span>Reset</span>
+                        </button>
+                    </div>
+
+                    <!-- Tabel Insiden -->
+                    <div class="tbl-wrap" id="panel-tbl-insiden">
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th>ID</th>
+                                    <th>Topik</th>
+                                    <th>Platform</th>
+                                    <th>Tanggal</th>
+                                    <th>Status</th>
+                                    <th>Sentimen</th>
+                                    <th>Ringkasan</th>
+                                    <th>Username</th>
+                                </tr>
+                            </thead>
+                            <tbody id="tbody-insiden">
+                                __ROWS_INSIDEN__
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <!-- Tabel Komentar Terklasifikasi -->
+                    <div class="tbl-wrap hidden" id="panel-tbl-komentar">
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th>ID</th>
+                                    <th>Sumber</th>
+                                    <th>Platform</th>
+                                    <th>Tanggal</th>
+                                    <th>Sentimen</th>
+                                    <th>Topik</th>
+                                    <th>Username</th>
+                                    <th>Isi Singkat</th>
+                                </tr>
+                            </thead>
+                            <tbody id="tbody-komentar">
+                                __ROWS_KOMENTAR__
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <div class="tbl-foot">
+                        <span id="tbl-foot-count">Total: __COUNT_INSIDEN__ insiden</span>
+                        <span>Filter &amp; pencarian bekerja langsung di browser</span>
+                    </div>
+                </section>
+
+                <!-- 6. FORM PANEL STICKY DI KANAN -->
+                <section class="card form-card" id="form-panel" aria-label="Form Tambah Data Operasional">
+                    <h2 id="form-heading">Tambah Insiden</h2>
+                    <p class="form-desc" id="form-desc">Simpan laporan insiden baru ke tabel PostgreSQL via role writer.</p>
+
+                    <div class="form-tabs" role="tablist">
+                        <button class="form-tab-btn active" id="tab-form-insiden" type="button" onclick="switchFormTab('insiden')">Insiden</button>
+                        <button class="form-tab-btn" id="tab-form-komentar" type="button" onclick="switchFormTab('komentar')">Komentar</button>
+                    </div>
+
+                    <!-- Form Insiden (POST /data-operasional/insiden) -->
+                    <form id="form-insiden" action="/data-operasional/insiden" method="post">
+                        <div class="field">
+                            <label for="insiden-topik">Topik</label>
+                            <select id="insiden-topik" name="topik" required>
+                                __OPTIONS_TOPIK__
+                            </select>
+                        </div>
+                        <div class="row2">
+                            <div class="field">
+                                <label for="insiden-platform">Platform</label>
+                                <input id="insiden-platform" type="text" name="platform" placeholder="YouTube / Instagram / TikTok" required>
+                            </div>
+                            <div class="field">
+                                <label for="insiden-tanggal">Tanggal kejadian</label>
+                                <input id="insiden-tanggal" type="date" name="tanggal_kejadian" required>
+                            </div>
+                        </div>
+                        <div class="field">
+                            <label for="insiden-status">Status penanganan</label>
+                            <select id="insiden-status" name="status_penanganan" required>
+                                __OPTIONS_STATUS__
+                            </select>
+                        </div>
+                        <div class="field">
+                            <label>Sentimen</label>
+                            <input type="hidden" name="sentimen" id="insiden-sentimen-val" value="negatif">
+                            <div class="seg" data-target="insiden-sentimen-val" role="group" aria-label="Sentimen insiden">
+                                <button type="button" data-val="negatif" class="on-neg" onclick="selectSentiment(this)">Negatif</button>
+                                <button type="button" data-val="netral" onclick="selectSentiment(this)">Netral</button>
+                                <button type="button" data-val="positif" onclick="selectSentiment(this)">Positif</button>
+                            </div>
+                        </div>
+                        <div class="field">
+                            <label for="insiden-ringkasan">Ringkasan (opsional)</label>
+                            <input id="insiden-ringkasan" type="text" name="ringkasan" placeholder="Ringkasan singkat insiden">
+                        </div>
+                        <div class="field">
+                            <label for="insiden-username">Username (opsional)</label>
+                            <input id="insiden-username" type="text" name="username" placeholder="mis. @rudi_pratama">
+                        </div>
+                        <button class="btn primary btn-submit" type="submit">Tambah Insiden</button>
+                    </form>
+
+                    <!-- Form Komentar (POST /data-operasional/komentar) -->
+                    <form id="form-komentar" class="hidden" action="/data-operasional/komentar" method="post">
+                        <div class="field">
+                            <label for="komentar-sumber">Sumber (ID video/postingan)</label>
+                            <input id="komentar-sumber" type="text" name="sumber" placeholder="mis. video-youtube-qris-002" required>
+                        </div>
+                        <div class="row2">
+                            <div class="field">
+                                <label for="komentar-platform">Platform</label>
+                                <input id="komentar-platform" type="text" name="platform" placeholder="YouTube / Instagram / TikTok" required>
+                            </div>
+                            <div class="field">
+                                <label for="komentar-tanggal">Tanggal</label>
+                                <input id="komentar-tanggal" type="date" name="tanggal" required>
+                            </div>
+                        </div>
+                        <div class="field">
+                            <label>Sentimen</label>
+                            <input type="hidden" name="sentimen" id="komentar-sentimen-val" value="negatif">
+                            <div class="seg" data-target="komentar-sentimen-val" role="group" aria-label="Sentimen komentar">
+                                <button type="button" data-val="negatif" class="on-neg" onclick="selectSentiment(this)">Negatif</button>
+                                <button type="button" data-val="netral" onclick="selectSentiment(this)">Netral</button>
+                                <button type="button" data-val="positif" onclick="selectSentiment(this)">Positif</button>
+                            </div>
+                        </div>
+                        <div class="field">
+                            <label for="komentar-topik">Topik</label>
+                            <select id="komentar-topik" name="topik" required>
+                                __OPTIONS_TOPIK__
+                            </select>
+                        </div>
+                        <div class="field">
+                            <label for="komentar-username">Username (opsional)</label>
+                            <input id="komentar-username" type="text" name="username" placeholder="mis. @sinta_aja">
+                        </div>
+                        <div class="field">
+                            <label for="komentar-isi">Isi singkat (opsional)</label>
+                            <input id="komentar-isi" type="text" name="isi_singkat" placeholder="Kutipan singkat komentar">
+                        </div>
+                        <button class="btn primary btn-submit" type="submit">Tambah Komentar</button>
+                    </form>
+                </section>
+            </div>
+        </main>
+    </div>
+
+    <script>
+        const INITIAL_TAB = '__ACTIVE_TAB__';
+        let activeTableTab = INITIAL_TAB === 'komentar' ? 'komentar' : 'insiden';
+
+        function refreshIcons() {
+            if (window.lucide) window.lucide.createIcons();
+        }
+
+        // ================= THEME (SHARED WITH ui.html VIA sonar_theme) =================
+        function updateThemeToggleA11y() {
+            const btn = document.getElementById('theme-toggle-btn');
+            const isDark = document.documentElement.classList.contains('dark');
+            if (btn) {
+                btn.setAttribute('aria-label', isDark ? 'Switch to light mode' : 'Switch to dark mode');
+                btn.setAttribute('aria-pressed', String(isDark));
+                btn.title = isDark ? 'Beralih ke Light Mode' : 'Beralih ke Dark Mode';
+            }
+        }
+
+        function toggleTheme() {
+            const isDark = document.documentElement.classList.toggle('dark');
+            try { localStorage.setItem('sonar_theme', isDark ? 'dark' : 'light'); } catch (e) {}
+            updateThemeToggleA11y();
+        }
+
+        // ================= TABS (TABLE & FORM) =================
+        function switchTableTab(tab) {
+            activeTableTab = tab === 'komentar' ? 'komentar' : 'insiden';
+            const isInsiden = activeTableTab === 'insiden';
+
+            document.getElementById('tab-tbl-insiden').classList.toggle('active', isInsiden);
+            document.getElementById('tab-tbl-insiden').setAttribute('aria-selected', String(isInsiden));
+            document.getElementById('tab-tbl-komentar').classList.toggle('active', !isInsiden);
+            document.getElementById('tab-tbl-komentar').setAttribute('aria-selected', String(!isInsiden));
+
+            document.getElementById('panel-tbl-insiden').classList.toggle('hidden', !isInsiden);
+            document.getElementById('panel-tbl-komentar').classList.toggle('hidden', isInsiden);
+
+            const statusSelect = document.getElementById('filter-status');
+            if (statusSelect) {
+                statusSelect.classList.toggle('hidden', !isInsiden);
+            }
+            applyFilters();
+        }
+
+        function switchFormTab(tab) {
+            const isInsiden = tab !== 'komentar';
+            document.getElementById('tab-form-insiden').classList.toggle('active', isInsiden);
+            document.getElementById('tab-form-komentar').classList.toggle('active', !isInsiden);
+            document.getElementById('form-insiden').classList.toggle('hidden', !isInsiden);
+            document.getElementById('form-komentar').classList.toggle('hidden', isInsiden);
+
+            document.getElementById('form-heading').textContent = isInsiden ? 'Tambah Insiden' : 'Tambah Komentar Terklasifikasi';
+            document.getElementById('form-desc').textContent = isInsiden
+                ? 'Simpan laporan insiden baru ke tabel PostgreSQL via role writer.'
+                : 'Simpan komentar terklasifikasi baru ke tabel PostgreSQL via role writer.';
+        }
+
+        function focusInsidenForm() {
+            switchFormTab('insiden');
+            const panel = document.getElementById('form-panel');
+            if (panel) panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            const input = document.getElementById('insiden-platform');
+            if (input) setTimeout(() => input.focus(), 250);
+        }
+
+        // ================= SEGMENTED SENTIMEN CONTROL =================
+        function selectSentiment(btn) {
+            const seg = btn.closest('.seg');
+            if (!seg) return;
+            const targetId = seg.dataset.target;
+            const val = btn.dataset.val;
+            const hiddenInput = document.getElementById(targetId);
+            if (hiddenInput) hiddenInput.value = val;
+
+            seg.querySelectorAll('button').forEach(b => {
+                b.classList.remove('on-neg', 'on-neu', 'on-pos');
+            });
+            if (val === 'negatif') btn.classList.add('on-neg');
+            else if (val === 'positif') btn.classList.add('on-pos');
+            else btn.classList.add('on-neu');
+        }
+
+        // ================= CLIENT-SIDE SEARCH & FILTER =================
+        function applyFilters() {
+            const q = (document.getElementById('filter-search').value || '').trim().toLowerCase();
+            const statusVal = activeTableTab === 'insiden' ? (document.getElementById('filter-status').value || '').toLowerCase() : '';
+            const sentimenVal = (document.getElementById('filter-sentimen').value || '').toLowerCase();
+
+            const hasFilter = Boolean(q || statusVal || sentimenVal);
+            document.getElementById('btn-reset-filter').classList.toggle('hidden', !hasFilter);
+
+            const tbodyId = activeTableTab === 'insiden' ? 'tbody-insiden' : 'tbody-komentar';
+            const tbody = document.getElementById(tbodyId);
+            if (!tbody) return;
+
+            const dataRows = Array.from(tbody.querySelectorAll('tr[data-row="1"]'));
+            let visibleCount = 0;
+
+            dataRows.forEach(tr => {
+                const hay = (tr.dataset.search || '').toLowerCase();
+                const rowStatus = (tr.dataset.status || '').toLowerCase();
+                const rowSentimen = (tr.dataset.sentimen || '').toLowerCase();
+
+                const matchQ = !q || hay.includes(q);
+                const matchStatus = !statusVal || rowStatus === statusVal;
+                const matchSentimen = !sentimenVal || rowSentimen === sentimenVal;
+
+                const show = matchQ && matchStatus && matchSentimen;
+                tr.classList.toggle('hidden', !show);
+                if (show) visibleCount++;
+            });
+
+            // Handle empty filter state row
+            let filterEmptyRow = tbody.querySelector('tr.filter-empty-row');
+            if (dataRows.length > 0 && visibleCount === 0) {
+                if (!filterEmptyRow) {
+                    filterEmptyRow = document.createElement('tr');
+                    filterEmptyRow.className = 'empty-row filter-empty-row';
+                    filterEmptyRow.innerHTML = '<td colspan="8">Tidak ada data yang cocok dengan filter saat ini.</td>';
+                    tbody.appendChild(filterEmptyRow);
+                }
+            } else if (filterEmptyRow) {
+                filterEmptyRow.remove();
+            }
+
+            const unit = activeTableTab === 'insiden' ? 'insiden' : 'komentar';
+            const foot = document.getElementById('tbl-foot-count');
+            if (foot) {
+                foot.textContent = hasFilter
+                    ? `Menampilkan ${visibleCount} dari ${dataRows.length} ${unit}`
+                    : `Total: ${dataRows.length} ${unit}`;
+            }
+        }
+
+        function resetFilters() {
+            document.getElementById('filter-search').value = '';
+            document.getElementById('filter-status').value = '';
+            document.getElementById('filter-sentimen').value = '';
+            applyFilters();
+        }
+
+        document.getElementById('filter-search').addEventListener('input', applyFilters);
+        document.getElementById('filter-status').addEventListener('change', applyFilters);
+        document.getElementById('filter-sentimen').addEventListener('change', applyFilters);
+
+        // ================= HEALTH CHECK (/health) =================
+        async function loadSystemStatus() {
+            const lfDot = document.getElementById('langfuse-dot');
+            const lfState = document.getElementById('langfuse-state');
+            const gemDot = document.getElementById('gemini-dot');
+            const gemState = document.getElementById('gemini-state');
+            try {
+                const res = await fetch('/health');
+                const data = await res.json();
+
+                if (data.langfuse_enabled && data.langfuse_configured) {
+                    lfDot.className = 'status-dot online';
+                    lfState.textContent = 'aktif';
+                } else if (data.langfuse_enabled) {
+                    lfDot.className = 'status-dot warn';
+                    lfState.textContent = 'key belum diatur';
+                } else {
+                    lfDot.className = 'status-dot offline';
+                    lfState.textContent = 'nonaktif';
+                }
+
+                if (data.gemini_configured) {
+                    gemDot.className = 'status-dot online';
+                    gemState.textContent = data.gemini_model || 'siap';
+                } else {
+                    gemDot.className = 'status-dot offline';
+                    gemState.textContent = 'key belum diatur';
+                }
+            } catch (e) {
+                lfDot.className = 'status-dot offline';
+                lfState.textContent = 'offline';
+                gemDot.className = 'status-dot offline';
+                gemState.textContent = 'offline';
+            }
+        }
+
+        // ================= INIT =================
+        updateThemeToggleA11y();
+        switchTableTab(activeTableTab);
+        switchFormTab(activeTableTab);
+        loadSystemStatus();
+        refreshIcons();
+
+        requestAnimationFrame(() => {
+            requestAnimationFrame(() => {
+                document.documentElement.classList.add('theme-ready');
+            });
+        });
+    </script>
+</body>
+</html>
