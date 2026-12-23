@@ -3267,8 +3267,8 @@
                 <button class="rail-btn" onclick="openStatusModal()" title="Dataset & Connection Settings" aria-label="Settings">
                     <i data-lucide="settings" style="width:18px; height:18px;"></i>
                 </button>
-                <button class="rail-user-avatar" onclick="openStatusModal()" title="S.O.N.A.R Analyst Profile" aria-label="User Profile">
-                    AR
+                <button class="rail-user-avatar" onclick="openStatusModal()" title="__USER_NAME__ (__USER_ROLE_LABEL__)" aria-label="User Profile">
+                    __USER_INITIALS__
                 </button>
             </div>
         </nav>
@@ -3471,6 +3471,15 @@
                         <div class="dropdown-label">AI Model</div>
                         <div id="header-model-list"></div>
                     </div>
+                </div>
+
+                <!-- Session User & Role Indicator (Modul 27) -->
+                <div class="user-session-pill" id="user-session-pill" title="Masuk sebagai __USER_NAME__ (__USER_ROLE_LABEL__)" style="display:inline-flex; align-items:center; gap:8px; padding:5px 10px 5px 12px; border-radius:999px; border:1px solid var(--border); background:var(--surface); font-size:12px; color:var(--text-primary); max-width:260px;">
+                    <span style="font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">__USER_NAME__</span>
+                    <span style="padding:2px 8px; border-radius:999px; background:var(--accent-soft); color:var(--accent); font-size:11px; font-weight:600; white-space:nowrap;">__USER_ROLE_LABEL__</span>
+                    <a href="/logout" title="Keluar (Logout)" aria-label="Logout" style="display:inline-flex; align-items:center; color:var(--text-secondary); text-decoration:none; padding-left:2px;">
+                        <i data-lucide="log-out" style="width:14px; height:14px;"></i>
+                    </a>
                 </div>
 
                 <!-- Theme Toggle Button (Sun / Moon) -->
@@ -5592,6 +5601,10 @@
                     });
 
                     if (!agentRes.ok) {
+                        if (agentRes.status === 401) {
+                            window.location.href = '/login';
+                            return;
+                        }
                         let detail = `Server status ${agentRes.status}`;
                         try {
                             const errBody = await agentRes.json();
@@ -5631,6 +5644,10 @@
                 });
 
                 if (!response.ok) {
+                    if (response.status === 401) {
+                        window.location.href = '/login';
+                        return;
+                    }
                     let detail = `Server status ${response.status}`;
                     try {
                         const errBody = await response.json();

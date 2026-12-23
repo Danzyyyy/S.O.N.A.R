@@ -48,6 +48,7 @@ def _invoke(chat_client, question, max_tool_rounds=3):
                 {"role": "system", "content": SYSTEM_PROMPT_AGENT},
                 {"role": "user", "content": question},
             ],
+            "role": "supervisor_insiden",
             "tool_rounds": 0,
             "called_tools": [],
             "tool_events": [],

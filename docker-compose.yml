@@ -109,6 +109,10 @@ services:
       - RERANK_MODEL=BAAI/bge-reranker-base
       - POSTGRES_READONLY_DSN=postgresql://sonar_readonly:readonly_dev_only@postgres:5432/sonar_operasional
       - POSTGRES_WRITER_DSN=postgresql://sonar_writer:writer_dev_only@postgres:5432/sonar_operasional
+      # Modul 27: DSN role sonar_app (append-only audit_log + baca tabel users)
+      # dan SESSION_SECRET penandatangan cookie sesi. Diambil dari D:\PDS\.env.
+      - POSTGRES_APP_DSN=${POSTGRES_APP_DSN:-}
+      - SESSION_SECRET=${SESSION_SECRET:-}
     depends_on:
       ollama:
         condition: service_started

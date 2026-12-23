@@ -16,6 +16,10 @@ COPY requirements.txt .
 RUN python -m pip install --no-cache-dir --upgrade pip==26.3.1 \
     && pip install --no-cache-dir -r requirements.txt
 
+# Modul 27: itsdangerous di layer terpisah agar layer requirements.txt
+# (torch/sentence-transformers) tetap kena cache saat rebuild.
+RUN pip install --no-cache-dir --timeout 120 --retries 10 itsdangerous==2.2.0
+
 COPY . .
 
 EXPOSE 8000

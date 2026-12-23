@@ -44,6 +44,7 @@ from typing import Annotated, Any, Callable, TypedDict
 import httpx
 from langgraph.graph import END, StateGraph
 
+from app.auth import ROLE_LABELS, is_tool_allowed
 from app.tools.crud_tool import (
     CRUD_TOOL_SCHEMA,
     build_crud_tool_schema,
@@ -109,6 +110,7 @@ Aturan grounding sesudah tool berjalan (WAJIB):
 - Untuk fakta dari cari_sop_insiden, sebutkan label [source] dari hasil tool. Komentar media sosial adalah bukti netizen, bukan SOP resmi; bedakan dengan jelas, dan bila bertentangan utamakan SOP.
 - Untuk fakta dari query_data_operasional, sebutkan angka/status/daftar persis sesuai hasil query database.
 - Hanya bila hasil tool benar-benar kosong atau menyatakan data/dokumen tidak ditemukan, katakan dengan jujur bahwa informasi tersebut tidak tersedia. Jangan mengarang jawaban.
+- DILARANG mengarang angka, jumlah, status, username, atau rincian data operasional bila tidak ada hasil tool `query_data_operasional`. Bila tool mengembalikan pesan "Akses ditolak", teruskan penolakan akses dengan sopan tanpa mengarang data pengganti.
 """
 
 
@@ -141,12 +143,14 @@ def _is_pure_greeting(text: str) -> bool:
 
 class AgentState(TypedDict, total=False):
     messages: Annotated[list[dict], operator.add]
+    role: str
     tool_rounds: int
     called_tools: Annotated[list[str], operator.add]
     tool_events: Annotated[list[dict], operator.add]
     seen_tool_queries: Annotated[list[str], operator.add]
     force_answer_used: bool
     deterministic_refusal: bool
+    rbac_denied_message: str
     pending_action: dict | None
 
 
@@ -670,10 +674,22 @@ def build_agent(
         )
         return {"messages": [{"role": "assistant", "content": text}]}
 
+    def refuse_rbac(state: AgentState) -> dict:
+        """Penolakan RBAC deterministik: tool tidak dieksekusi, tanpa generation tambahan."""
+        msg = (
+            state.get("rbac_denied_message")
+            or "Akses ditolak: role Anda tidak berwenang mengakses tool tersebut."
+        )
+        return {
+            "messages": [{"role": "assistant", "content": msg}],
+            "deterministic_refusal": True,
+        }
+
     def call_tool(state: AgentState) -> dict:
         last_message = state["messages"][-1] if state.get("messages") else {}
         tool_calls = last_message.get("tool_calls") or []
         fallback_query = _latest_user_query(state.get("messages", []))
+        role = str(state.get("role") or "").strip()
         seen = {
             str(q).strip().lower()
             for q in state.get("seen_tool_queries") or []
@@ -684,12 +700,50 @@ def build_agent(
         tool_events: list[dict] = []
         new_seen: list[str] = []
         pending_action_out: dict | None = state.get("pending_action")
+        rbac_denied_message_out: str = str(state.get("rbac_denied_message") or "")
 
         for call in tool_calls:
             name, arguments = _tool_call_parts(call)
             called_tools.append(name)
 
-            if name == "cari_sop_insiden":
+            # Modul 27 (Tahap B): RBAC ditegakkan saat eksekusi (deny-by-default).
+            # Tool yang ditolak TIDAK pernah dieksekusi sama sekali.
+            if not is_tool_allowed(role, name):
+                role_label = ROLE_LABELS.get(role, role or "tidak terautentikasi")
+                if name == "query_data_operasional":
+                    content = (
+                        f"Akses ditolak: role Anda ({role_label}) tidak berwenang "
+                        "mengakses data operasional. Hubungi supervisor jika akses "
+                        "ini seharusnya diizinkan."
+                    )
+                elif name == "kelola_data_operasional":
+                    content = (
+                        f"Akses ditolak: role Anda ({role_label}) tidak berwenang "
+                        "menambah, mengubah, atau menghapus data operasional. "
+                        "Hanya Supervisor Insiden yang dapat mengajukan perubahan data."
+                    )
+                else:
+                    content = (
+                        f"Akses ditolak: role Anda ({role_label}) tidak berwenang "
+                        f"menjalankan tool '{name}'."
+                    )
+                rbac_denied_message_out = content
+                span = lf_span(
+                    f"agent_tool_rbac_denied:{name}",
+                    {"role": role or "unauthenticated", "tool": name},
+                )
+                lf_end(
+                    span,
+                    output={"allowed": False, "error": "rbac_denied"},
+                    level="WARNING",
+                )
+                event = {
+                    "name": name,
+                    "ok": False,
+                    "allowed": False,
+                    "error": "rbac_denied",
+                }
+            elif name == "cari_sop_insiden":
                 raw_query = arguments.get("query")
                 query = raw_query.strip() if isinstance(raw_query, str) else ""
                 argument_repaired = not bool(query)
@@ -985,6 +1039,7 @@ def build_agent(
             "tool_events": tool_events,
             "seen_tool_queries": new_seen,
             "pending_action": pending_action_out,
+            "rbac_denied_message": rbac_denied_message_out,
         }
 
     def should_continue(state: AgentState) -> str:
@@ -1004,6 +1059,8 @@ def build_agent(
         if not events:
             return "call_model"
         last = events[-1]
+        if last.get("error") == "rbac_denied":
+            return "refuse_rbac"
         if last.get("ok") and last.get("pending_action_created"):
             return "await_confirmation"
         if last.get("ok") and last.get("duplicate"):
@@ -1019,6 +1076,7 @@ def build_agent(
     graph.add_node("force_answer", force_answer)
     graph.add_node("refuse_deterministic", refuse_deterministic)
     graph.add_node("refuse_out_of_domain", refuse_out_of_domain)
+    graph.add_node("refuse_rbac", refuse_rbac)
     graph.add_node("await_confirmation", await_confirmation)
     graph.set_entry_point("call_model")
     graph.add_conditional_edges(
@@ -1038,11 +1096,13 @@ def build_agent(
             "call_model": "call_model",
             "force_answer": "force_answer",
             "refuse_deterministic": "refuse_deterministic",
+            "refuse_rbac": "refuse_rbac",
             "await_confirmation": "await_confirmation",
         },
     )
     graph.add_edge("force_answer", END)
     graph.add_edge("refuse_deterministic", END)
     graph.add_edge("refuse_out_of_domain", END)
+    graph.add_edge("refuse_rbac", END)
     graph.add_edge("await_confirmation", END)
     return graph.compile()

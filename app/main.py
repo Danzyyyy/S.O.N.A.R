@@ -11,8 +11,9 @@ from typing import List, Literal, Optional
 import httpx
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel, Field
+from starlette.middleware.sessions import SessionMiddleware
 
 from app.embeddings import embed_text
 from app.ingest import ingest_knowledge_base
@@ -22,6 +23,14 @@ from app.preprocessing import load_slang_dict, normalize_comment
 from psycopg.rows import dict_row
 
 from app.db import get_connection, get_write_connection
+from app.audit import log_audit, summarize_tool_event_for_audit
+from app.auth import (
+    can_view_data_ops,
+    can_write_data_ops,
+    get_current_user,
+    get_session_secret,
+    verify_user,
+)
 from app.import_komentar import (
     CSV_IMPORT_MAX_BYTES,
     CsvImportValidationError,
@@ -347,6 +356,185 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# Modul 27 (Tahap B): signed session cookie agar user_id dan role datang dari
+# sesi server terautentikasi, tidak pernah dari body request yang bisa dipalsu.
+app.add_middleware(
+    SessionMiddleware,
+    secret_key=get_session_secret(),
+    max_age=8 * 60 * 60,
+    same_site="lax",
+)
+
+
+def _user_initials(nama: str) -> str:
+    parts = [p for p in str(nama or "").strip().split() if p]
+    if not parts:
+        return "SN"
+    if len(parts) == 1:
+        return parts[0][:2].upper()
+    return (parts[0][0] + parts[-1][0]).upper()
+
+
+def _require_authenticated_api(
+    http_request: Request,
+    *,
+    audit_tool: str | None = None,
+    audit_question: str = "",
+) -> dict:
+    user = get_current_user(http_request)
+    if user:
+        return user
+    if audit_tool:
+        log_audit(
+            user_id="anonymous",
+            role="unauthenticated",
+            pertanyaan=audit_question or audit_tool,
+            tool_dipanggil=audit_tool,
+            akses_diizinkan=False,
+            ringkasan_data_diakses="401 belum login (deny-by-default)",
+        )
+    raise HTTPException(
+        status_code=401,
+        detail="Belum login. Silakan masuk terlebih dahulu di /login.",
+    )
+
+
+@lru_cache(maxsize=1)
+def _load_login_html_template() -> str:
+    return Path(__file__).with_name("login.html").read_text(encoding="utf-8")
+
+
+def _render_login_page(error: str | None = None, username: str = "") -> str:
+    error_html = (
+        '<div class="login-error" role="alert">'
+        '<i data-lucide="alert-circle" style="width:16px; height:16px; flex-shrink:0;"></i>'
+        f"<span>{html_escape(error)}</span>"
+        "</div>"
+        if error
+        else ""
+    )
+    return (
+        _load_login_html_template()
+        .replace("__ERROR_HTML__", error_html)
+        .replace("__USERNAME_VALUE__", html_escape(username or ""))
+    )
+
+
+def _render_403_html(user: dict, detail: str) -> str:
+    return (
+        "<!DOCTYPE html><html lang='id'><head><meta charset='UTF-8'>"
+        "<meta name='viewport' content='width=device-width, initial-scale=1.0'>"
+        "<title>S.O.N.A.R — Akses Ditolak (403)</title>"
+        "<script>(function(){try{var s=localStorage.getItem('sonar_theme');"
+        "var d=window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches;"
+        "if(s==='dark'||(!s&&d))document.documentElement.classList.add('dark');}catch(e){}})();</script>"
+        "<link href='https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap' rel='stylesheet'>"
+        "<style>"
+        ":root{--bg:linear-gradient(112deg,#F5F6FA 0%,#F3F2FA 52%,#FBF2EC 100%);--surface:#FFFFFF;"
+        "--border:#E7E9F2;--text:#171923;--muted:#7B8090;--accent:#5B7CFA;--danger:#E5484D;--danger-soft:rgba(229,72,77,0.10);}"
+        "html.dark{--bg:linear-gradient(120deg,#0B0D12 0%,#0F111A 54%,#12141D 100%);--surface:#141722;"
+        "--border:rgba(255,255,255,0.08);--text:#F4F6FB;--muted:#9AA3B2;--accent:#7C8CFF;}"
+        "body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;"
+        "font-family:'Inter',sans-serif;background:var(--bg);color:var(--text);padding:24px;}"
+        ".card{max-width:460px;width:100%;background:var(--surface);border:1px solid var(--border);"
+        "border-radius:20px;padding:28px;box-shadow:0 18px 46px rgba(23,25,35,0.08);}"
+        ".badge{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;"
+        "background:var(--danger-soft);color:var(--danger);font-size:12px;font-weight:600;margin-bottom:14px;}"
+        "h1{margin:0 0 8px;font-size:20px;}p{margin:0 0 18px;font-size:14px;line-height:1.55;color:var(--muted);}"
+        ".actions{display:flex;gap:10px;flex-wrap:wrap;}"
+        "a.btn{display:inline-flex;align-items:center;justify-content:center;padding:10px 16px;"
+        "border-radius:12px;text-decoration:none;font-size:13.5px;font-weight:600;}"
+        "a.primary{background:var(--accent);color:#fff;}a.ghost{border:1px solid var(--border);color:var(--text);}"
+        "</style></head><body><div class='card'>"
+        "<div class='badge'>403 · Akses Ditolak (RBAC)</div>"
+        "<h1>Halaman Data Operasional Terbatas</h1>"
+        f"<p>{html_escape(detail)}</p>"
+        f"<p style='font-size:12.5px;'>Masuk sebagai <strong>{html_escape(user['nama'])}</strong> "
+        f"({html_escape(user['role_label'])}).</p>"
+        "<div class='actions'>"
+        "<a class='btn primary' href='/'>Kembali ke Chat S.O.N.A.R</a>"
+        "<a class='btn ghost' href='/logout'>Ganti Akun</a>"
+        "</div></div></body></html>"
+    )
+
+
+@app.get("/login", response_class=HTMLResponse, tags=["Auth"])
+async def login_page(request: Request):
+    """Halaman login S.O.N.A.R (Modul 27)."""
+    if get_current_user(request):
+        return RedirectResponse("/", status_code=303)
+    return HTMLResponse(content=_render_login_page())
+
+
+@app.post("/login", response_class=HTMLResponse, tags=["Auth"])
+async def login_submit(
+    request: Request,
+    username: str = Form(...),
+    password: str = Form(...),
+):
+    """Autentikasi kredensial user dan buat signed session cookie."""
+    clean_username = (username or "").strip()
+    user = verify_user(clean_username, password)
+    if not user:
+        log_audit(
+            user_id=clean_username or "anonymous",
+            role="unauthenticated",
+            pertanyaan="login",
+            tool_dipanggil="auth:login",
+            akses_diizinkan=False,
+            ringkasan_data_diakses="login ditolak (kredensial tidak valid)",
+        )
+        return HTMLResponse(
+            content=_render_login_page(
+                error="Username atau password tidak valid.",
+                username=clean_username,
+            ),
+            status_code=401,
+        )
+    request.session["user_id"] = user["user_id"]
+    request.session["role"] = user["role"]
+    request.session["nama"] = user["nama"]
+    log_audit(
+        user_id=user["user_id"],
+        role=user["role"],
+        pertanyaan="login",
+        tool_dipanggil="auth:login",
+        akses_diizinkan=True,
+        ringkasan_data_diakses="login berhasil",
+    )
+    return RedirectResponse("/", status_code=303)
+
+
+@app.get("/logout", tags=["Auth"])
+async def logout(request: Request):
+    """Hapus sesi login dan arahkan kembali ke /login."""
+    user = get_current_user(request)
+    if user:
+        log_audit(
+            user_id=user["user_id"],
+            role=user["role"],
+            pertanyaan="logout",
+            tool_dipanggil="auth:logout",
+            akses_diizinkan=True,
+            ringkasan_data_diakses="logout berhasil",
+        )
+    request.session.clear()
+    return RedirectResponse("/login", status_code=303)
+
+
+@app.get("/api/auth/me", tags=["Auth"])
+async def auth_me(request: Request):
+    """Kembalikan identitas user aktif dari sesi (atau 401 bila belum login)."""
+    user = _require_authenticated_api(request)
+    return {
+        "user_id": user["user_id"],
+        "nama": user["nama"],
+        "role": user["role"],
+        "role_label": user["role_label"],
+        "can_view_data_ops": can_view_data_ops(user["role"]),
+        "can_write_data_ops": can_write_data_ops(user["role"]),
+    }
 
 
 class MessageItem(BaseModel):
@@ -1309,12 +1497,14 @@ async def health_check():
 @app.post("/api/search", response_model=SearchQueryResponse, tags=["Search"])
 @app.get("/api/search", response_model=SearchQueryResponse, tags=["Search"])
 async def search_endpoint(
+    http_request: Request,
     q: Optional[str] = None,
     query: Optional[str] = None,
     k: int = 3,
     payload: Optional[SearchQueryRequest] = None
 ):
     """Pencarian semantik k-NN langsung terhadap dokumen di OpenSearch."""
+    _require_authenticated_api(http_request)
     search_query = None
     target_k = k
     target_index = OPENSEARCH_INDEX
@@ -1354,8 +1544,9 @@ async def search_endpoint(
 
 
 @app.post("/api/chat", response_model=ChatResponse, tags=["Chat"])
-async def chat_endpoint(payload: ChatRequest):
+async def chat_endpoint(http_request: Request, payload: ChatRequest):
     """Mengirim pesan chat ke Ollama dengan RAG kontekstual dari OpenSearch."""
+    _require_authenticated_api(http_request)
     # INVARIANT CHECK: messages kosong harus HTTP 400
     if not payload.message and not payload.messages:
         raise HTTPException(status_code=400, detail="messages kosong")
@@ -1471,7 +1662,7 @@ async def chat_endpoint(payload: ChatRequest):
 
 
 @app.post("/api/agent/chat", response_model=AgentChatResponse, tags=["Agent"])
-def agent_chat_endpoint(payload: AgentChatRequest):
+def agent_chat_endpoint(http_request: Request, payload: AgentChatRequest):
     """Chat agent LangGraph dengan dua tool: cari_sop_insiden dan query_data_operasional.
 
     Endpoint ini terpisah dari /api/chat dan /api/chat/stream supaya
@@ -1486,6 +1677,20 @@ def agent_chat_endpoint(payload: AgentChatRequest):
     Hasil tool RAG melewati gerbang relevansi jalur chat; gerbang gagal
     berhenti sebagai penolakan deterministik tanpa generation tambahan.
     """
+    raw_query_for_audit = payload.message or ""
+    if not raw_query_for_audit and payload.messages:
+        for item in reversed(payload.messages):
+            if item.role == "user" and item.content:
+                raw_query_for_audit = item.content
+                break
+
+    # Modul 27 (Tahap B): deny-by-default — identitas & role HANYA dari sesi server.
+    user = _require_authenticated_api(
+        http_request,
+        audit_tool="endpoint:/api/agent/chat",
+        audit_question=raw_query_for_audit or "(tanpa pesan)",
+    )
+
     if not payload.message and not payload.messages:
         raise HTTPException(status_code=400, detail="messages kosong")
     if payload.messages is not None and len(payload.messages) == 0 and not payload.message:
@@ -1539,12 +1744,14 @@ def agent_chat_endpoint(payload: AgentChatRequest):
         final_state = agent.invoke(
             {
                 "messages": messages,
+                "role": user["role"],
                 "tool_rounds": 0,
                 "called_tools": [],
                 "tool_events": [],
                 "seen_tool_queries": [],
                 "force_answer_used": False,
                 "deterministic_refusal": False,
+                "rbac_denied_message": "",
                 "pending_action": None,
             },
             config={
@@ -1624,6 +1831,35 @@ def agent_chat_endpoint(payload: AgentChatRequest):
     })
     _lf_flush()
 
+    # Modul 27 (Tahap A + B): catat setiap percobaan akses tool ke audit_log
+    # dengan identitas dari sesi server (terpisah dari Langfuse, fail-open).
+    audit_user_id = user["user_id"]
+    audit_role = user["role"]
+    if tool_events:
+        for ev in tool_events:
+            ev_allowed = bool(ev.get("allowed", ev.get("error") != "rbac_denied"))
+            log_audit(
+                user_id=audit_user_id,
+                role=audit_role,
+                pertanyaan=user_query,
+                tool_dipanggil=str(ev.get("name") or "unknown"),
+                akses_diizinkan=ev_allowed,
+                ringkasan_data_diakses=summarize_tool_event_for_audit(ev),
+            )
+    else:
+        log_audit(
+            user_id=audit_user_id,
+            role=audit_role,
+            pertanyaan=user_query,
+            tool_dipanggil=None,
+            akses_diizinkan=True,
+            ringkasan_data_diakses=(
+                "tanpa tool (penolakan di luar domain)"
+                if deterministic
+                else "tanpa tool (sapaan/langsung)"
+            ),
+        )
+
     return AgentChatResponse(
         response=reply,
         model=model_id,
@@ -1639,8 +1875,31 @@ def agent_chat_endpoint(payload: AgentChatRequest):
 
 
 @app.post("/api/agent/actions/{action_id}/confirm", tags=["Agent"])
-def confirm_agent_action_endpoint(action_id: str, payload: AgentActionTokenRequest):
+def confirm_agent_action_endpoint(
+    http_request: Request,
+    action_id: str,
+    payload: AgentActionTokenRequest,
+):
     """Eksekusi satu kali aksi CRUD yang sudah disetujui user di UI."""
+    user = _require_authenticated_api(
+        http_request,
+        audit_tool="kelola_data_operasional:confirm",
+        audit_question=f"confirm action_id={action_id}",
+    )
+    if not can_write_data_ops(user["role"]):
+        log_audit(
+            user_id=user["user_id"],
+            role=user["role"],
+            pertanyaan=f"confirm action_id={action_id}",
+            tool_dipanggil="kelola_data_operasional:confirm",
+            akses_diizinkan=False,
+            ringkasan_data_diakses="403 RBAC ditolak (bukan Supervisor Insiden)",
+        )
+        raise HTTPException(
+            status_code=403,
+            detail="Akses ditolak: hanya Supervisor Insiden yang berwenang menyetujui aksi CRUD data operasional.",
+        )
+
     trace = _lf_trace(
         "sonar_agent_action",
         f"confirm:{action_id}",
@@ -1650,10 +1909,29 @@ def confirm_agent_action_endpoint(action_id: str, payload: AgentActionTokenReque
     try:
         result = confirm_crud_action(action_id, payload.token)
     except CrudActionError as exc:
+        log_audit(
+            user_id=user["user_id"],
+            role=user["role"],
+            pertanyaan=f"confirm action_id={action_id}",
+            tool_dipanggil="kelola_data_operasional:confirm",
+            akses_diizinkan=exc.status_code not in (401, 403),
+            ringkasan_data_diakses=f"gagal confirm (status={exc.status_code})",
+        )
         _lf_end(span, output={"status": "error", "status_code": exc.status_code, "detail": str(exc)})
         _lf_update(trace, output={"status": "error", "status_code": exc.status_code})
         _lf_flush()
         raise HTTPException(status_code=exc.status_code, detail=str(exc))
+    log_audit(
+        user_id=user["user_id"],
+        role=user["role"],
+        pertanyaan=f"confirm action_id={action_id}",
+        tool_dipanggil="kelola_data_operasional:confirm",
+        akses_diizinkan=True,
+        ringkasan_data_diakses=(
+            f"executed: aksi={result.get('aksi')}, tabel={result.get('tabel')}, "
+            f"record_id={result.get('record_id')}"
+        ),
+    )
     _lf_end(
         span,
         output={
@@ -1677,8 +1955,31 @@ def confirm_agent_action_endpoint(action_id: str, payload: AgentActionTokenReque
 
 
 @app.post("/api/agent/actions/{action_id}/cancel", tags=["Agent"])
-def cancel_agent_action_endpoint(action_id: str, payload: AgentActionTokenRequest):
+def cancel_agent_action_endpoint(
+    http_request: Request,
+    action_id: str,
+    payload: AgentActionTokenRequest,
+):
     """Batalkan aksi CRUD yang menunggu konfirmasi tanpa mengubah database."""
+    user = _require_authenticated_api(
+        http_request,
+        audit_tool="kelola_data_operasional:cancel",
+        audit_question=f"cancel action_id={action_id}",
+    )
+    if not can_write_data_ops(user["role"]):
+        log_audit(
+            user_id=user["user_id"],
+            role=user["role"],
+            pertanyaan=f"cancel action_id={action_id}",
+            tool_dipanggil="kelola_data_operasional:cancel",
+            akses_diizinkan=False,
+            ringkasan_data_diakses="403 RBAC ditolak (bukan Supervisor Insiden)",
+        )
+        raise HTTPException(
+            status_code=403,
+            detail="Akses ditolak: hanya Supervisor Insiden yang berwenang membatalkan aksi CRUD data operasional.",
+        )
+
     trace = _lf_trace(
         "sonar_agent_action",
         f"cancel:{action_id}",
@@ -1688,10 +1989,29 @@ def cancel_agent_action_endpoint(action_id: str, payload: AgentActionTokenReques
     try:
         result = cancel_crud_action(action_id, payload.token)
     except CrudActionError as exc:
+        log_audit(
+            user_id=user["user_id"],
+            role=user["role"],
+            pertanyaan=f"cancel action_id={action_id}",
+            tool_dipanggil="kelola_data_operasional:cancel",
+            akses_diizinkan=exc.status_code not in (401, 403),
+            ringkasan_data_diakses=f"gagal cancel (status={exc.status_code})",
+        )
         _lf_end(span, output={"status": "error", "status_code": exc.status_code, "detail": str(exc)})
         _lf_update(trace, output={"status": "error", "status_code": exc.status_code})
         _lf_flush()
         raise HTTPException(status_code=exc.status_code, detail=str(exc))
+    log_audit(
+        user_id=user["user_id"],
+        role=user["role"],
+        pertanyaan=f"cancel action_id={action_id}",
+        tool_dipanggil="kelola_data_operasional:cancel",
+        akses_diizinkan=True,
+        ringkasan_data_diakses=(
+            f"cancelled: aksi={result.get('aksi')}, tabel={result.get('tabel')}, "
+            f"record_id={result.get('record_id')}"
+        ),
+    )
     _lf_end(
         span,
         output={
@@ -1716,8 +2036,9 @@ def cancel_agent_action_endpoint(action_id: str, payload: AgentActionTokenReques
 
 @app.post("/api/chat/stream", tags=["Chat"])
 @app.post("/chat/stream", tags=["Chat"])
-async def chat_stream_endpoint(payload: ChatRequest):
+async def chat_stream_endpoint(http_request: Request, payload: ChatRequest):
     """Streaming respons chat dari Ollama secara real-time via Server-Sent Events (SSE)."""
+    _require_authenticated_api(http_request)
     # INVARIANT CHECK: messages kosong harus HTTP 400
     if not payload.message and not payload.messages:
         raise HTTPException(status_code=400, detail="messages kosong")
@@ -1899,11 +2220,12 @@ def _slugify_filename(filename: str) -> str:
 
 
 @app.post("/api/upload", response_model=UploadResponse, tags=["Upload"])
-async def upload_file(file: UploadFile = File(...)):
+async def upload_file(http_request: Request, file: UploadFile = File(...)):
     """
     Upload satu file SOP (.md, .pdf, .txt) atau dataset komentar (.csv)
     dan langsung memasukkannya ke pipeline ingest OpenSearch.
     """
+    _require_authenticated_api(http_request)
     raw_filename = (file.filename or "").strip()
     safe_filename = os.path.basename(raw_filename)
     if not safe_filename:
@@ -2116,8 +2438,9 @@ def _kb_documents_snapshot() -> dict:
 
 
 @app.get("/api/documents", tags=["Documents"])
-async def list_documents():
+async def list_documents(http_request: Request):
     """Daftar dokumen SOP terindeks di knowledge base, per file sumber."""
+    _require_authenticated_api(http_request)
     try:
         return _kb_documents_snapshot()
     except Exception as e:
@@ -2125,12 +2448,13 @@ async def list_documents():
 
 
 @app.delete("/api/documents/{name}", tags=["Documents"])
-async def delete_document(name: str):
+async def delete_document(http_request: Request, name: str):
     """Hapus satu dokumen dari knowledge base: chunk di index + file-nya.
 
     SOP inti ditolak (403). Hanya file di dalam folder knowledge-base
     yang boleh dihapus (basename saja, anti path traversal).
     """
+    _require_authenticated_api(http_request)
     safe_name = os.path.basename(name or "")
     if not safe_name or safe_name != name:
         raise HTTPException(status_code=400, detail="Nama dokumen tidak valid.")
@@ -2495,8 +2819,10 @@ _UPLOAD_HTML = """<!DOCTYPE html>
 
 
 @app.get("/upload", response_class=HTMLResponse, tags=["Web UI"])
-async def upload_page():
+async def upload_page(request: Request):
     """Halaman upload dokumen; form-nya memanggil POST /api/upload."""
+    if not get_current_user(request):
+        return RedirectResponse("/login", status_code=303)
     return HTMLResponse(content=_UPLOAD_HTML)
 
 
@@ -2757,6 +3083,7 @@ def _render_data_ops_page(
     komentar_page: int = 1,
     komentar_per_page: int = KOMENTAR_PAGE_SIZE,
     komentar_topics: Optional[tuple[str, ...]] = None,
+    user: Optional[dict] = None,
 ) -> str:
     message_html = (
         '<div class="toast-banner" id="ops-toast" role="status" aria-live="polite">'
@@ -2785,6 +3112,11 @@ def _render_data_ops_page(
         komentar_topics if komentar_topics is not None else get_registered_topics("komentar")
     )
 
+    user_name = html_escape(str((user or {}).get("nama") or ""))
+    user_role_label = html_escape(str((user or {}).get("role_label") or ""))
+    user_role = html_escape(str((user or {}).get("role") or ""))
+    can_write_flag = "true" if can_write_data_ops((user or {}).get("role")) else "false"
+
     return (
         _load_data_ops_html_template()
         .replace("__MESSAGE_HTML__", message_html)
@@ -2800,16 +3132,63 @@ def _render_data_ops_page(
         .replace("__OPTIONS_STATUS__", _select_options(INSIDEN_STATUS))
         .replace("__OPTIONS_SENTIMEN__", _select_options(tuple(reversed(SENTIMEN_VALUES))))
         .replace("__ACTIVE_TAB__", "komentar" if active_tab == "komentar" else "insiden")
+        .replace("__USER_NAME__", user_name)
+        .replace("__USER_ROLE_LABEL__", user_role_label)
+        .replace("__USER_ROLE__", user_role)
+        .replace("__CAN_WRITE_DATA_OPS__", can_write_flag)
     )
+
+
+def _require_data_ops_writer(http_request: Request, action_label: str) -> dict:
+    user = _require_authenticated_api(
+        http_request,
+        audit_tool=action_label,
+        audit_question=action_label,
+    )
+    if not can_write_data_ops(user["role"]):
+        log_audit(
+            user_id=user["user_id"],
+            role=user["role"],
+            pertanyaan=action_label,
+            tool_dipanggil=action_label,
+            akses_diizinkan=False,
+            ringkasan_data_diakses="403 RBAC ditolak (role tidak berwenang menulis data operasional)",
+        )
+        raise HTTPException(
+            status_code=403,
+            detail="Akses ditolak: hanya Supervisor Insiden yang berwenang menambah, mengubah, menghapus, atau mengimpor data operasional.",
+        )
+    return user
 
 
 @app.get("/data-operasional", response_class=HTMLResponse, tags=["Web UI"])
 async def data_operasional_page(
+    request: Request,
     msg: Optional[str] = None,
     tab: str = "insiden",
     page: int = 1,
 ):
     """Halaman data operasional: form tambah/edit + tabel daftar (baca via readonly)."""
+    user = get_current_user(request)
+    if not user:
+        return RedirectResponse("/login", status_code=303)
+    if not can_view_data_ops(user["role"]):
+        log_audit(
+            user_id=user["user_id"],
+            role=user["role"],
+            pertanyaan="GET /data-operasional",
+            tool_dipanggil="page:data_operasional",
+            akses_diizinkan=False,
+            ringkasan_data_diakses="403 RBAC ditolak (role tidak berwenang melihat data operasional)",
+        )
+        return HTMLResponse(
+            content=_render_403_html(
+                user,
+                "Role Anda tidak memiliki izin untuk membuka halaman Data Operasional. "
+                "Hanya Analis Operasional dan Supervisor Insiden yang dapat mengakses data ini.",
+            ),
+            status_code=403,
+        )
     try:
         insiden = fetch_insiden()
         total_komentar, negatif_komentar = fetch_komentar_stats()
@@ -2835,12 +3214,14 @@ async def data_operasional_page(
             komentar_page=safe_page,
             komentar_per_page=KOMENTAR_PAGE_SIZE,
             komentar_topics=komentar_topics,
+            user=user,
         )
     )
 
 
 @app.post("/data-operasional/insiden", response_class=HTMLResponse, tags=["Web UI"])
 async def add_insiden(
+    request: Request,
     topik: str = Form(...),
     platform: str = Form(...),
     tanggal_kejadian: str = Form(...),
@@ -2850,6 +3231,7 @@ async def add_insiden(
     username: str = Form(""),
 ):
     """Tambah insiden lewat form (tulis via role writer, INSERT saja)."""
+    user = _require_data_ops_writer(request, "data_operasional:add_insiden")
     if (
         topik not in INSIDEN_TOPIK
         or status_penanganan not in INSIDEN_STATUS
@@ -2875,6 +3257,14 @@ async def add_insiden(
             )
         conn.commit()
     total_komentar, negatif_komentar = fetch_komentar_stats()
+    log_audit(
+        user_id=user["user_id"],
+        role=user["role"],
+        pertanyaan=f"POST /data-operasional/insiden ({topik})",
+        tool_dipanggil="data_operasional:add_insiden",
+        akses_diizinkan=True,
+        ringkasan_data_diakses=f"tambah insiden topik={topik}, platform={platform.strip()}",
+    )
     return HTMLResponse(
         content=_render_data_ops_page(
             f"Insiden '{topik}' berhasil ditambahkan.",
@@ -2882,12 +3272,14 @@ async def add_insiden(
             fetch_komentar_terklasifikasi(),
             komentar_total=total_komentar,
             komentar_negatif=negatif_komentar,
+            user=user,
         )
     )
 
 
 @app.post("/data-operasional/komentar", response_class=HTMLResponse, tags=["Web UI"])
 async def add_komentar(
+    request: Request,
     sumber: str = Form(...),
     platform: str = Form(...),
     tanggal: str = Form(...),
@@ -2897,6 +3289,7 @@ async def add_komentar(
     isi_singkat: str = Form(""),
 ):
     """Tambah komentar terklasifikasi lewat form (tulis via role writer)."""
+    user = _require_data_ops_writer(request, "data_operasional:add_komentar")
     registered_topics = get_registered_topics("komentar")
     if topik not in registered_topics or sentimen not in SENTIMEN_VALUES:
         raise HTTPException(status_code=400, detail="Nilai topik/sentimen tidak valid")
@@ -2919,6 +3312,14 @@ async def add_komentar(
             )
         conn.commit()
     total_komentar, negatif_komentar = fetch_komentar_stats()
+    log_audit(
+        user_id=user["user_id"],
+        role=user["role"],
+        pertanyaan=f"POST /data-operasional/komentar ({topik})",
+        tool_dipanggil="data_operasional:add_komentar",
+        akses_diizinkan=True,
+        ringkasan_data_diakses=f"tambah komentar topik={topik}, platform={platform.strip()}",
+    )
     return HTMLResponse(
         content=_render_data_ops_page(
             f"Komentar dari '{sumber.strip()}' berhasil ditambahkan.",
@@ -2928,13 +3329,15 @@ async def add_komentar(
             komentar_total=total_komentar,
             komentar_negatif=negatif_komentar,
             komentar_topics=registered_topics,
+            user=user,
         )
     )
 
 
 @app.put("/api/data-operasional/insiden/{insiden_id}", tags=["Data Operasional"])
-async def update_insiden_endpoint(insiden_id: int, payload: InsidenUpdateRequest):
+async def update_insiden_endpoint(http_request: Request, insiden_id: int, payload: InsidenUpdateRequest):
     """Ubah baris insiden berdasarkan id (role sonar_writer, parameterized)."""
+    user = _require_data_ops_writer(http_request, "data_operasional:update_insiden")
     if insiden_id <= 0:
         raise HTTPException(status_code=400, detail="ID insiden harus bilangan bulat positif")
     if (
@@ -2986,8 +3389,9 @@ async def update_insiden_endpoint(insiden_id: int, payload: InsidenUpdateRequest
 
 
 @app.delete("/api/data-operasional/insiden/{insiden_id}", tags=["Data Operasional"])
-async def delete_insiden_endpoint(insiden_id: int):
+async def delete_insiden_endpoint(http_request: Request, insiden_id: int):
     """Hapus baris insiden berdasarkan id (role sonar_writer, parameterized)."""
+    user = _require_data_ops_writer(http_request, "data_operasional:delete_insiden")
     if insiden_id <= 0:
         raise HTTPException(status_code=400, detail="ID insiden harus bilangan bulat positif")
     with get_write_connection() as conn:
@@ -3006,8 +3410,9 @@ async def delete_insiden_endpoint(insiden_id: int):
 
 
 @app.put("/api/data-operasional/komentar/{komentar_id}", tags=["Data Operasional"])
-async def update_komentar_endpoint(komentar_id: int, payload: KomentarUpdateRequest):
+async def update_komentar_endpoint(http_request: Request, komentar_id: int, payload: KomentarUpdateRequest):
     """Ubah baris komentar terklasifikasi berdasarkan id (role sonar_writer, parameterized)."""
+    user = _require_data_ops_writer(http_request, "data_operasional:update_komentar")
     if komentar_id <= 0:
         raise HTTPException(status_code=400, detail="ID komentar harus bilangan bulat positif")
     registered_topics = get_registered_topics("komentar")
@@ -3055,8 +3460,9 @@ async def update_komentar_endpoint(komentar_id: int, payload: KomentarUpdateRequ
 
 
 @app.delete("/api/data-operasional/komentar/{komentar_id}", tags=["Data Operasional"])
-async def delete_komentar_endpoint(komentar_id: int):
+async def delete_komentar_endpoint(http_request: Request, komentar_id: int):
     """Hapus baris komentar terklasifikasi berdasarkan id (role sonar_writer, parameterized)."""
+    user = _require_data_ops_writer(http_request, "data_operasional:delete_komentar")
     if komentar_id <= 0:
         raise HTTPException(status_code=400, detail="ID komentar harus bilangan bulat positif")
     with get_write_connection() as conn:
@@ -3075,12 +3481,13 @@ async def delete_komentar_endpoint(komentar_id: int):
 
 
 @app.post("/api/data-operasional/komentar/import", tags=["Data Operasional"])
-async def import_komentar_csv_endpoint(file: UploadFile = File(...)):
+async def import_komentar_csv_endpoint(http_request: Request, file: UploadFile = File(...)):
     """Import komentar CSV secara idempotent ke PostgreSQL (role sonar_writer).
 
     Hanya menerima file ``.csv`` (maks. 5 MB) dengan header wajib:
     ``id,timestamp,platform,username,comment,sentiment,topic`` (``likes`` opsional, di-drop).
     """
+    user = _require_data_ops_writer(http_request, "data_operasional:csv_import")
     raw_filename = (file.filename or "").strip()
     safe_filename = Path(raw_filename.replace("\\", "/")).name
     if not safe_filename:
@@ -3152,6 +3559,18 @@ async def import_komentar_csv_endpoint(file: UploadFile = File(...)):
     _lf_update(lf_trace, output=lf_summary)
     _lf_flush()
 
+    log_audit(
+        user_id=user["user_id"],
+        role=user["role"],
+        pertanyaan=f"CSV import {safe_filename}",
+        tool_dipanggil="data_operasional:csv_import",
+        akses_diizinkan=True,
+        ringkasan_data_diakses=(
+            f"inserted={result['inserted']}, skipped={result['skipped']}, "
+            f"total_after={result['total_rows_after']}"
+        ),
+    )
+
     return {
         "status": "ok",
         "sumber": result["sumber"],
@@ -3171,12 +3590,19 @@ def _load_ui_html_template() -> str:
 
 
 @app.get("/", response_class=HTMLResponse, tags=["Web UI"])
-async def serve_chatbot_ui():
+async def serve_chatbot_ui(request: Request):
     """Tampilan web interaktif Chatbot S.O.N.A.R — Modern Documents & AI Dashboard."""
+    user = get_current_user(request)
+    if not user:
+        return RedirectResponse("/login", status_code=303)
     html_content = (
         _load_ui_html_template()
         .replace("__OLLAMA_MODEL__", OLLAMA_MODEL)
         .replace("__GEMINI_MODEL__", GEMINI_MODEL)
+        .replace("__USER_NAME__", html_escape(user["nama"]))
+        .replace("__USER_ROLE_LABEL__", html_escape(user["role_label"]))
+        .replace("__USER_ROLE__", html_escape(user["role"]))
+        .replace("__USER_INITIALS__", html_escape(_user_initials(user["nama"])))
     )
     return HTMLResponse(content=html_content)
 

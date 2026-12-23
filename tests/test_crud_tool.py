@@ -296,6 +296,7 @@ class TestCrudToolValidationAndConfirmation(unittest.TestCase):
                             "content": "tambah insiden QRIS timeout di YouTube status baru sentimen negatif",
                         },
                     ],
+                    "role": "supervisor_insiden",
                     "tool_rounds": 0,
                     "called_tools": [],
                     "tool_events": [],

@@ -46,6 +46,7 @@ def _invoke_agent(chat_client, question, trace=None):
                 {"role": "system", "content": SYSTEM_PROMPT_AGENT},
                 {"role": "user", "content": question},
             ],
+            "role": "supervisor_insiden",
             "tool_rounds": 0,
             "called_tools": [],
             "tool_events": [],

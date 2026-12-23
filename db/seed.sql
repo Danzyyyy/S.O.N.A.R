@@ -73,3 +73,39 @@ GRANT USAGE ON SCHEMA public TO sonar_writer;
 GRANT SELECT, INSERT, UPDATE, DELETE ON insiden, komentar_terklasifikasi TO sonar_writer;
 GRANT SELECT, INSERT ON topik_terdaftar TO sonar_writer;
 GRANT USAGE, SELECT ON SEQUENCE insiden_id_seq, komentar_terklasifikasi_id_seq TO sonar_writer;
+
+-- Modul 27 (Tahap A): Tabel audit_log append-only + role sonar_app.
+-- Password role sonar_app TIDAK ditulis plaintext di repo; atur via ALTER ROLE
+-- memakai POSTGRES_APP_PASSWORD dari .env sebelum menjalankan API.
+CREATE TABLE audit_log (
+    id SERIAL PRIMARY KEY,
+    waktu TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    user_id VARCHAR(50) NOT NULL,
+    role VARCHAR(30) NOT NULL,
+    pertanyaan TEXT NOT NULL,
+    tool_dipanggil VARCHAR(50),
+    akses_diizinkan BOOLEAN NOT NULL,
+    ringkasan_data_diakses TEXT
+);
+
+CREATE INDEX idx_audit_log_waktu ON audit_log (waktu DESC);
+CREATE INDEX idx_audit_log_user_id ON audit_log (user_id);
+
+CREATE ROLE sonar_app WITH LOGIN;
+GRANT CONNECT ON DATABASE sonar_operasional TO sonar_app;
+GRANT USAGE ON SCHEMA public TO sonar_app;
+GRANT INSERT, SELECT ON TABLE audit_log TO sonar_app;
+GRANT USAGE, SELECT ON SEQUENCE audit_log_id_seq TO sonar_app;
+
+-- Modul 27 (Tahap B): Tabel users dengan password ter-hash (PBKDF2-SHA256).
+-- Akun uji di-seed lewat scripts/seed_users.py memakai env/input, bukan hardcoded di repo.
+CREATE TABLE users (
+    username VARCHAR(50) PRIMARY KEY,
+    nama VARCHAR(100) NOT NULL,
+    role VARCHAR(30) NOT NULL CHECK (role IN ('staf_komunikasi', 'analis_operasional', 'supervisor_insiden')),
+    password_hash TEXT NOT NULL,
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+GRANT SELECT ON TABLE users TO sonar_app;
