@@ -28,6 +28,17 @@ from app.agent import (
     AgentProviderError,
     build_agent,
 )
+from app.tools.crud_tool import (
+    CrudActionError,
+    cancel_crud_action,
+    confirm_crud_action,
+)
+from app.tools.sql_tool import (
+    ALLOWED_PLATFORM,
+    ALLOWED_SENTIMEN,
+    ALLOWED_STATUS,
+    ALLOWED_TOPIK,
+)
 
 logger = logging.getLogger(__name__)
 # Fase 2a: log rute router harus terlihat di docker logs (root logger
@@ -142,7 +153,7 @@ def _lf_span(parent, name: str, span_input: dict | None = None):
 
 
 def _lf_end(observation, output: dict | None = None,
-            level: str | None = None) -> None:
+            level: str | None = None, usage: dict | None = None) -> None:
     if observation is None:
         return
     try:
@@ -151,9 +162,62 @@ def _lf_end(observation, output: dict | None = None,
             kwargs["output"] = output
         if level is not None:
             kwargs["level"] = level
+        if usage is not None:
+            kwargs["usage"] = usage
         observation.end(**kwargs)
     except Exception as e:
         logger.warning("Langfuse end gagal (%s).", type(e).__name__)
+
+
+def _is_non_neg_int(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _extract_gemini_usage(data: dict) -> dict | None:
+    """Ekstrak token usage dari usageMetadata respons Gemini generateContent/SSE."""
+    if not isinstance(data, dict):
+        return None
+    meta = data.get("usageMetadata")
+    if not isinstance(meta, dict):
+        return None
+    prompt = meta.get("promptTokenCount")
+    output = meta.get("candidatesTokenCount")
+    total = meta.get("totalTokenCount")
+    has_prompt = _is_non_neg_int(prompt)
+    has_output = _is_non_neg_int(output)
+    has_total = _is_non_neg_int(total)
+    if not (has_prompt or has_output or has_total):
+        return None
+    usage: dict = {"unit": "TOKENS"}
+    if has_prompt:
+        usage["input"] = prompt
+    if has_output:
+        usage["output"] = output
+    if has_total:
+        usage["total"] = total
+    elif has_prompt and has_output:
+        usage["total"] = prompt + output
+    return usage
+
+
+def _extract_ollama_usage(data: dict) -> dict | None:
+    """Ekstrak token usage dari prompt_eval_count & eval_count respons Ollama."""
+    if not isinstance(data, dict):
+        return None
+    prompt = data.get("prompt_eval_count")
+    output = data.get("eval_count")
+    has_prompt = _is_non_neg_int(prompt)
+    has_output = _is_non_neg_int(output)
+    if not (has_prompt or has_output):
+        return None
+    usage: dict = {"unit": "TOKENS"}
+    if has_prompt:
+        usage["input"] = prompt
+    if has_output:
+        usage["output"] = output
+    if has_prompt and has_output:
+        usage["total"] = prompt + output
+    return usage
 
 
 def _lf_update(trace, output: dict | None = None,
@@ -331,6 +395,11 @@ class AgentChatResponse(BaseModel):
     force_answer_used: bool = False
     deterministic_refusal: bool = False
     tool_events: List[dict] = Field(default_factory=list)
+    pending_action: Optional[dict] = None
+
+
+class AgentActionTokenRequest(BaseModel):
+    token: str = Field(..., min_length=1, description="Token konfirmasi sekali pakai")
 
 
 class SearchQueryRequest(BaseModel):
@@ -396,6 +465,7 @@ def retrieve_relevant_context(
     use_reranking: bool = False,
     normalize_query_flag: bool = True,
     trace=None,
+    errors_out: Optional[List[str]] = None,
 ) -> List[dict]:
     """Mengambil dokumen relevan dari OpenSearch untuk RAG context injection.
 
@@ -425,6 +495,8 @@ def retrieve_relevant_context(
             query_vec = embed_text(retrieval_query, base_url=OLLAMA_BASE_URL, model=EMBED_MODEL)
         except Exception as e:
             logger.debug(f"Retrieval context fallback (Ollama tidak dapat diakses): {e}")
+            if errors_out is not None:
+                errors_out.append(f"embed_failed: {type(e).__name__}")
             return []
     do_rerank = bool(use_reranking) and reranker is not None
     results: List[dict] = []
@@ -475,6 +547,8 @@ def retrieve_relevant_context(
                 results.append(h)
         except Exception as e:
             logger.debug(f"Retrieval {kind} gagal ({index_name}): {e}")
+            if errors_out is not None:
+                errors_out.append(f"retrieval_{kind}_failed ({index_name}): {type(e).__name__}")
     return results
 
 
@@ -773,20 +847,28 @@ def prepare_chat_grounding(
         "search_method": payload.search_method,
         "use_reranking": payload.use_reranking,
     })
+    _retrieval_errors: List[str] = []
     docs = retrieve_relevant_context(
         user_query,
         search_method=payload.search_method,
         use_reranking=payload.use_reranking,
         normalize_query_flag=payload.normalize_query,
         trace=_retrieval_span,
+        errors_out=_retrieval_errors,
     )
-    _lf_end(_retrieval_span, output={
+    _retrieval_out = {
         "candidate_count": len(docs),
         "sop_count": len([d for d in docs if d.get("kind") == "sop"]),
         "comment_count": len(
             [d for d in docs if d.get("kind") == "comment"]),
         "top_chunks": _lf_doc_summary(docs),
-    })
+    }
+    if _retrieval_errors:
+        _retrieval_out["errors"] = _retrieval_errors
+        _lf_end(_retrieval_span, output=_retrieval_out, level="ERROR")
+        _lf_update(trace, metadata={"retrieval_errors": _retrieval_errors}, level="ERROR")
+    else:
+        _lf_end(_retrieval_span, output=_retrieval_out)
     if not docs:
         logger.info(
             "RAG konteks ketat: retrieval kosong -> penolakan "
@@ -1001,7 +1083,8 @@ def _require_gemini_key():
 
 
 async def _generate_reply(provider: str, model_id: str,
-                          messages: List[dict], temperature: float) -> str:
+                          messages: List[dict], temperature: float,
+                          usage_out: Optional[dict] = None) -> str:
     """Satu jawaban utuh dari provider terpilih (non-stream)."""
     if provider == "gemini":
         _require_gemini_key()
@@ -1026,7 +1109,14 @@ async def _generate_reply(provider: str, model_id: str,
                 status_code=502,
                 detail=_sanitize_gemini_error(res.status_code, res.text),
             )
-        return _gemini_text(res.json())
+        data = res.json()
+        if usage_out is not None:
+            usage = _extract_gemini_usage(data)
+            if usage:
+                usage_out.update(usage)
+            else:
+                logger.info("Gemini generateContent (%s) tidak mengembalikan usageMetadata.", model_id)
+        return _gemini_text(data)
     try:
         async with httpx.AsyncClient(timeout=CHAT_TIMEOUT) as client:
             res = await client.post(
@@ -1051,11 +1141,19 @@ async def _generate_reply(provider: str, model_id: str,
             status_code=res.status_code,
             detail=f"Ollama API error: {res.text}",
         )
-    return res.json().get("message", {}).get("content", "")
+    data = res.json()
+    if usage_out is not None:
+        usage = _extract_ollama_usage(data)
+        if usage:
+            usage_out.update(usage)
+        else:
+            logger.info("Ollama /api/chat (%s) tidak mengembalikan prompt_eval_count/eval_count.", model_id)
+    return data.get("message", {}).get("content", "")
 
 
 async def _stream_reply_chunks(provider: str, model_id: str,
-                               messages: List[dict], temperature: float):
+                               messages: List[dict], temperature: float,
+                               usage_out: Optional[dict] = None):
     """Generator potongan teks jawaban dari provider terpilih.
 
     Error dilempar sebagai HTTPException berdetail Bahasa Indonesia;
@@ -1087,9 +1185,15 @@ async def _stream_reply_chunks(provider: str, model_id: str,
                             if not raw:
                                 continue
                             try:
-                                text = _gemini_text(json.loads(raw))
+                                chunk_data = json.loads(raw)
                             except Exception:
                                 continue
+                            if usage_out is not None:
+                                usage = _extract_gemini_usage(chunk_data)
+                                if usage:
+                                    usage_out.clear()
+                                    usage_out.update(usage)
+                            text = _gemini_text(chunk_data)
                             if text:
                                 yield text
         except httpx.RequestError as e:
@@ -1128,6 +1232,11 @@ async def _stream_reply_chunks(provider: str, model_id: str,
                         chunk = json.loads(line)
                     except Exception:
                         continue
+                    if usage_out is not None:
+                        usage = _extract_ollama_usage(chunk)
+                        if usage:
+                            usage_out.clear()
+                            usage_out.update(usage)
                     text = chunk.get("message", {}).get("content", "")
                     if text:
                         yield text
@@ -1316,9 +1425,11 @@ async def chat_endpoint(payload: ChatRequest):
         _trace, "llm_generate", _model_id, _provider,
         messages, payload.temperature,
     )
+    _usage: dict = {}
     try:
         reply = await _generate_reply(
-            _provider, _model_id, messages, payload.temperature
+            _provider, _model_id, messages, payload.temperature,
+            usage_out=_usage,
         )
     except HTTPException as e:
         _lf_end(_generation, output={"error": str(e.detail)}, level="ERROR")
@@ -1340,7 +1451,7 @@ async def chat_endpoint(payload: ChatRequest):
     _lf_end(_generation, output={
         "reply": reply,
         "refusal_guard_applied": _refusal_guard,
-    })
+    }, usage=_usage or None)
     _lf_update(_trace, output={
         "reply": reply,
         "deterministic_refusal": False,
@@ -1353,18 +1464,18 @@ async def chat_endpoint(payload: ChatRequest):
 
 @app.post("/api/agent/chat", response_model=AgentChatResponse, tags=["Agent"])
 def agent_chat_endpoint(payload: AgentChatRequest):
-    """Chat agent LangGraph M24 dengan satu tool: cari_sop_insiden.
+    """Chat agent LangGraph dengan dua tool: cari_sop_insiden dan query_data_operasional.
 
     Endpoint ini terpisah dari /api/chat dan /api/chat/stream supaya
     perilaku agent bisa dibandingkan berdampingan dengan jalur lama.
     Fungsi sync (bukan async) supaya FastAPI menjalankannya di threadpool;
-    graph berisi panggilan model + reranking CPU yang blocking.
+    graph berisi panggilan model + reranking CPU + query DB yang blocking.
 
     Model mengikuti pilihan yang sama dengan jalur chat: nama model
     Ollama lokal, atau id Gemini untuk function calling via Gemini API.
     Satu request = satu trace Langfuse ``sonar_agent`` dengan generation
-    per panggilan model dan span per eksekusi tool (checkpoint M24).
-    Hasil tool melewati gerbang relevansi jalur chat; gerbang gagal
+    per panggilan model dan span per eksekusi tool (checkpoint M24-M25).
+    Hasil tool RAG melewati gerbang relevansi jalur chat; gerbang gagal
     berhenti sebagai penolakan deterministik tanpa generation tambahan.
     """
     if not payload.message and not payload.messages:
@@ -1383,10 +1494,10 @@ def agent_chat_endpoint(payload: AgentChatRequest):
 
     messages = [{"role": "system", "content": SYSTEM_PROMPT_AGENT}]
     if payload.history:
-        for item in payload.history:
+        for item in payload.history[-10:]:
             messages.append({"role": item.role, "content": item.content})
     if payload.messages:
-        for item in payload.messages:
+        for item in payload.messages[-10:]:
             messages.append({"role": item.role, "content": item.content})
     elif payload.message:
         messages.append({"role": "user", "content": payload.message})
@@ -1411,7 +1522,7 @@ def agent_chat_endpoint(payload: AgentChatRequest):
         refusal_text=RAG_NO_CONTEXT_REPLY,
         trace=trace,
         temperature=payload.temperature if payload.temperature is not None else 0.2,
-        max_tokens=256,
+        max_tokens=512,
         timeout=240.0,
         max_tool_rounds=DEFAULT_MAX_TOOL_ROUNDS,
     )
@@ -1426,6 +1537,7 @@ def agent_chat_endpoint(payload: AgentChatRequest):
                 "seen_tool_queries": [],
                 "force_answer_used": False,
                 "deterministic_refusal": False,
+                "pending_action": None,
             },
             config={
                 "recursion_limit": max(10, DEFAULT_MAX_TOOL_ROUNDS * 3 + 5),
@@ -1481,6 +1593,18 @@ def agent_chat_endpoint(payload: AgentChatRequest):
             "Silakan coba lagi atau gunakan jalur chat biasa."
         )
 
+    pending_action = final_state.get("pending_action")
+    pending_summary_for_lf = (
+        {
+            "action_id": pending_action.get("action_id"),
+            "aksi": pending_action.get("aksi"),
+            "tabel": pending_action.get("tabel"),
+            "record_id": pending_action.get("record_id"),
+        }
+        if isinstance(pending_action, dict)
+        else None
+    )
+
     _lf_update(trace, output={
         "reply": reply,
         "called_tools": final_state.get("called_tools") or [],
@@ -1488,6 +1612,7 @@ def agent_chat_endpoint(payload: AgentChatRequest):
         "force_answer_used": bool(final_state.get("force_answer_used")),
         "deterministic_refusal": deterministic,
         "generation_called": not deterministic,
+        "pending_action": pending_summary_for_lf,
     })
     _lf_flush()
 
@@ -1501,7 +1626,84 @@ def agent_chat_endpoint(payload: AgentChatRequest):
         force_answer_used=bool(final_state.get("force_answer_used")),
         deterministic_refusal=deterministic,
         tool_events=tool_events,
+        pending_action=pending_action,
     )
+
+
+@app.post("/api/agent/actions/{action_id}/confirm", tags=["Agent"])
+def confirm_agent_action_endpoint(action_id: str, payload: AgentActionTokenRequest):
+    """Eksekusi satu kali aksi CRUD yang sudah disetujui user di UI."""
+    trace = _lf_trace(
+        "sonar_agent_action",
+        f"confirm:{action_id}",
+        {"endpoint": "/api/agent/actions/{action_id}/confirm", "decision": "confirm"},
+    )
+    span = _lf_span(trace, "agent_crud_confirm", span_input={"action_id": action_id})
+    try:
+        result = confirm_crud_action(action_id, payload.token)
+    except CrudActionError as exc:
+        _lf_end(span, output={"status": "error", "status_code": exc.status_code, "detail": str(exc)})
+        _lf_update(trace, output={"status": "error", "status_code": exc.status_code})
+        _lf_flush()
+        raise HTTPException(status_code=exc.status_code, detail=str(exc))
+    _lf_end(
+        span,
+        output={
+            "status": result.get("status"),
+            "aksi": result.get("aksi"),
+            "tabel": result.get("tabel"),
+            "record_id": result.get("record_id"),
+        },
+    )
+    _lf_update(
+        trace,
+        output={
+            "status": result.get("status"),
+            "aksi": result.get("aksi"),
+            "tabel": result.get("tabel"),
+            "record_id": result.get("record_id"),
+        },
+    )
+    _lf_flush()
+    return result
+
+
+@app.post("/api/agent/actions/{action_id}/cancel", tags=["Agent"])
+def cancel_agent_action_endpoint(action_id: str, payload: AgentActionTokenRequest):
+    """Batalkan aksi CRUD yang menunggu konfirmasi tanpa mengubah database."""
+    trace = _lf_trace(
+        "sonar_agent_action",
+        f"cancel:{action_id}",
+        {"endpoint": "/api/agent/actions/{action_id}/cancel", "decision": "cancel"},
+    )
+    span = _lf_span(trace, "agent_crud_cancel", span_input={"action_id": action_id})
+    try:
+        result = cancel_crud_action(action_id, payload.token)
+    except CrudActionError as exc:
+        _lf_end(span, output={"status": "error", "status_code": exc.status_code, "detail": str(exc)})
+        _lf_update(trace, output={"status": "error", "status_code": exc.status_code})
+        _lf_flush()
+        raise HTTPException(status_code=exc.status_code, detail=str(exc))
+    _lf_end(
+        span,
+        output={
+            "status": result.get("status"),
+            "aksi": result.get("aksi"),
+            "tabel": result.get("tabel"),
+            "record_id": result.get("record_id"),
+        },
+    )
+    _lf_update(
+        trace,
+        output={
+            "status": result.get("status"),
+            "aksi": result.get("aksi"),
+            "tabel": result.get("tabel"),
+            "record_id": result.get("record_id"),
+        },
+    )
+    _lf_flush()
+    return result
 
 
 @app.post("/api/chat/stream", tags=["Chat"])
@@ -1602,9 +1804,11 @@ async def chat_stream_endpoint(payload: ChatRequest):
             _trace, "llm_generate_stream", _model_id, _provider,
             messages, payload.temperature,
         )
+        stream_usage: dict = {}
         try:
             async for text_chunk in _stream_reply_chunks(
-                _provider, _model_id, messages, payload.temperature
+                _provider, _model_id, messages, payload.temperature,
+                usage_out=stream_usage,
             ):
                 accumulated += text_chunk
                 if guard_decided:
@@ -1660,10 +1864,15 @@ async def chat_stream_endpoint(payload: ChatRequest):
                 _lf_update(_trace, output={"error": error_message},
                            level="ERROR")
             else:
+                if not stream_usage:
+                    logger.info(
+                        "Stream %s (%s) selesai tanpa token usage dari provider.",
+                        _provider, _model_id,
+                    )
                 _lf_end(_generation, output={
                     "reply": _reply_out,
                     "refusal_guard_applied": refusal_guard_applied,
-                })
+                }, usage=stream_usage or None)
                 _lf_update(_trace, output={
                     "reply": _reply_out,
                     "deterministic_refusal": False,
@@ -2295,9 +2504,29 @@ async def upload_page():
 # string HTML + .replace() untuk bagian dinamis (bukan f-string, supaya
 # kurung kurawal CSS tidak bentrok).
 # ---------------------------------------------------------------------------
-INSIDEN_TOPIK = ("QRIS timeout", "QRIS double debit", "bug v2.4", "CS lambat", "lainnya")
-INSIDEN_STATUS = ("baru", "investigasi", "selesai", "ditutup")
-SENTIMEN_VALUES = ("positif", "netral", "negatif")
+INSIDEN_TOPIK = ALLOWED_TOPIK
+INSIDEN_STATUS = ALLOWED_STATUS
+SENTIMEN_VALUES = ALLOWED_SENTIMEN
+
+
+class InsidenUpdateRequest(BaseModel):
+    topik: str
+    platform: str
+    tanggal_kejadian: str
+    status_penanganan: str
+    sentimen: str
+    ringkasan: Optional[str] = ""
+    username: Optional[str] = ""
+
+
+class KomentarUpdateRequest(BaseModel):
+    sumber: str
+    platform: str
+    tanggal: str
+    sentimen: str
+    topik: str
+    username: Optional[str] = ""
+    isi_singkat: Optional[str] = ""
 
 _STATUS_CHIP_CLASS = {
     "baru": "orange",
@@ -2361,7 +2590,7 @@ def fetch_komentar_terklasifikasi() -> list[dict]:
 
 def _insiden_rows(rows: list[dict]) -> str:
     if not rows:
-        return '<tr class="empty-row"><td colspan="8">Belum ada data insiden.</td></tr>'
+        return '<tr class="empty-row"><td colspan="9">Belum ada data insiden.</td></tr>'
     out = []
     for r in rows:
         row_id = html_escape(str(r["id"]))
@@ -2374,11 +2603,27 @@ def _insiden_rows(rows: list[dict]) -> str:
         username = str(r["username"] or "")
         search_blob = f"{r['id']} {topik} {platform} {tanggal} {status} {sentimen} {ringkasan} {username}"
         out.append(
-            '<tr data-row="1" data-status="{status_attr}" data-sentimen="{sentimen_attr}" data-search="{search_attr}">'
+            '<tr data-row="1" data-id="{id_attr}" data-topik="{topik_attr}" '
+            'data-platform="{platform_attr}" data-tanggal="{tanggal_attr}" '
+            'data-status="{status_attr}" data-sentimen="{sentimen_attr}" '
+            'data-ringkasan="{ringkasan_attr}" data-username="{username_attr}" '
+            'data-search="{search_attr}">'
             "<td>#{row_id}</td><td><strong>{topik}</strong></td><td>{platform}</td><td>{tanggal}</td>"
-            "<td>{status_chip}</td><td>{sentimen_chip}</td><td>{ringkasan}</td><td>{username}</td></tr>".format(
+            "<td>{status_chip}</td><td>{sentimen_chip}</td><td>{ringkasan}</td><td>{username}</td>"
+            '<td><div class="row-actions">'
+            '<button type="button" class="row-act-btn" onclick="startEditInsiden(this)" title="Edit insiden #{row_id}" aria-label="Edit insiden #{row_id}">'
+            '<i data-lucide="pencil" style="width:14px; height:14px;"></i></button>'
+            '<button type="button" class="row-act-btn danger" onclick="openDeleteConfirm(\'insiden\', this)" title="Hapus insiden #{row_id}" aria-label="Hapus insiden #{row_id}">'
+            '<i data-lucide="trash-2" style="width:14px; height:14px;"></i></button>'
+            "</div></td></tr>".format(
+                id_attr=html_escape(str(r["id"]), quote=True),
+                topik_attr=html_escape(topik, quote=True),
+                platform_attr=html_escape(platform, quote=True),
+                tanggal_attr=html_escape(tanggal, quote=True),
                 status_attr=html_escape(status, quote=True),
                 sentimen_attr=html_escape(sentimen, quote=True),
+                ringkasan_attr=html_escape(ringkasan, quote=True),
+                username_attr=html_escape(username, quote=True),
                 search_attr=html_escape(search_blob, quote=True),
                 row_id=row_id,
                 topik=html_escape(topik),
@@ -2395,7 +2640,7 @@ def _insiden_rows(rows: list[dict]) -> str:
 
 def _komentar_rows(rows: list[dict]) -> str:
     if not rows:
-        return '<tr class="empty-row"><td colspan="8">Belum ada data komentar.</td></tr>'
+        return '<tr class="empty-row"><td colspan="9">Belum ada data komentar.</td></tr>'
     out = []
     for r in rows:
         row_id = html_escape(str(r["id"]))
@@ -2408,10 +2653,27 @@ def _komentar_rows(rows: list[dict]) -> str:
         isi_singkat = str(r["isi_singkat"] or "")
         search_blob = f"{r['id']} {sumber} {platform} {tanggal} {sentimen} {topik} {username} {isi_singkat}"
         out.append(
-            '<tr data-row="1" data-sentimen="{sentimen_attr}" data-search="{search_attr}">'
+            '<tr data-row="1" data-id="{id_attr}" data-sumber="{sumber_attr}" '
+            'data-platform="{platform_attr}" data-tanggal="{tanggal_attr}" '
+            'data-sentimen="{sentimen_attr}" data-topik="{topik_attr}" '
+            'data-username="{username_attr}" data-isi="{isi_attr}" '
+            'data-search="{search_attr}">'
             "<td>#{row_id}</td><td><strong>{sumber}</strong></td><td>{platform}</td><td>{tanggal}</td>"
-            "<td>{sentimen_chip}</td><td>{topik}</td><td>{username}</td><td>{isi_singkat}</td></tr>".format(
+            "<td>{sentimen_chip}</td><td>{topik}</td><td>{username}</td><td>{isi_singkat}</td>"
+            '<td><div class="row-actions">'
+            '<button type="button" class="row-act-btn" onclick="startEditKomentar(this)" title="Edit komentar #{row_id}" aria-label="Edit komentar #{row_id}">'
+            '<i data-lucide="pencil" style="width:14px; height:14px;"></i></button>'
+            '<button type="button" class="row-act-btn danger" onclick="openDeleteConfirm(\'komentar\', this)" title="Hapus komentar #{row_id}" aria-label="Hapus komentar #{row_id}">'
+            '<i data-lucide="trash-2" style="width:14px; height:14px;"></i></button>'
+            "</div></td></tr>".format(
+                id_attr=html_escape(str(r["id"]), quote=True),
+                sumber_attr=html_escape(sumber, quote=True),
+                platform_attr=html_escape(platform, quote=True),
+                tanggal_attr=html_escape(tanggal, quote=True),
                 sentimen_attr=html_escape(sentimen, quote=True),
+                topik_attr=html_escape(topik, quote=True),
+                username_attr=html_escape(username, quote=True),
+                isi_attr=html_escape(isi_singkat, quote=True),
                 search_attr=html_escape(search_blob, quote=True),
                 row_id=row_id,
                 sumber=html_escape(sumber),
@@ -2471,15 +2733,21 @@ def _render_data_ops_page(
 
 
 @app.get("/data-operasional", response_class=HTMLResponse, tags=["Web UI"])
-async def data_operasional_page():
-    """Halaman data operasional: form tambah + tabel daftar (baca via readonly)."""
+async def data_operasional_page(
+    msg: Optional[str] = None,
+    tab: str = "insiden",
+):
+    """Halaman data operasional: form tambah/edit + tabel daftar (baca via readonly)."""
     try:
         insiden = fetch_insiden()
         komentar = fetch_komentar_terklasifikasi()
     except Exception as e:
         logger.warning(f"Gagal membaca data operasional: {e}")
         raise HTTPException(status_code=503, detail="Database operasional tidak tersedia")
-    return HTMLResponse(content=_render_data_ops_page(None, insiden, komentar))
+    clean_msg = msg.strip()[:200] if msg and msg.strip() else None
+    return HTMLResponse(
+        content=_render_data_ops_page(clean_msg, insiden, komentar, active_tab=tab)
+    )
 
 
 @app.post("/data-operasional/insiden", response_class=HTMLResponse, tags=["Web UI"])
@@ -2565,6 +2833,147 @@ async def add_komentar(
             active_tab="komentar",
         )
     )
+
+
+@app.put("/api/data-operasional/insiden/{insiden_id}", tags=["Data Operasional"])
+async def update_insiden_endpoint(insiden_id: int, payload: InsidenUpdateRequest):
+    """Ubah baris insiden berdasarkan id (role sonar_writer, parameterized)."""
+    if insiden_id <= 0:
+        raise HTTPException(status_code=400, detail="ID insiden harus bilangan bulat positif")
+    if (
+        payload.topik not in INSIDEN_TOPIK
+        or payload.status_penanganan not in INSIDEN_STATUS
+        or payload.sentimen not in SENTIMEN_VALUES
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "Nilai topik/status_penanganan/sentimen di luar whitelist. "
+                f"Topik: {', '.join(INSIDEN_TOPIK)}; "
+                f"Status: {', '.join(INSIDEN_STATUS)}; "
+                f"Sentimen: {', '.join(SENTIMEN_VALUES)}."
+            ),
+        )
+    platform = payload.platform.strip()
+    if not platform or not _valid_date(payload.tanggal_kejadian):
+        raise HTTPException(
+            status_code=400,
+            detail="Platform wajib diisi dan tanggal_kejadian harus format YYYY-MM-DD",
+        )
+    with get_write_connection() as conn:
+        with conn.cursor(row_factory=dict_row) as cur:
+            cur.execute(
+                "UPDATE insiden "
+                "SET topik = %s, platform = %s, tanggal_kejadian = %s, "
+                "status_penanganan = %s, sentimen = %s, ringkasan = %s, username = %s "
+                "WHERE id = %s "
+                "RETURNING id, topik, platform, tanggal_kejadian, status_penanganan, "
+                "sentimen, ringkasan, username",
+                (
+                    payload.topik,
+                    platform,
+                    payload.tanggal_kejadian,
+                    payload.status_penanganan,
+                    payload.sentimen,
+                    (payload.ringkasan or "").strip() or None,
+                    (payload.username or "").strip() or None,
+                    insiden_id,
+                ),
+            )
+            updated = cur.fetchone()
+        conn.commit()
+    if not updated:
+        raise HTTPException(status_code=404, detail=f"Insiden #{insiden_id} tidak ditemukan")
+    updated["tanggal_kejadian"] = str(updated["tanggal_kejadian"])
+    return {"status": "updated", "data": updated}
+
+
+@app.delete("/api/data-operasional/insiden/{insiden_id}", tags=["Data Operasional"])
+async def delete_insiden_endpoint(insiden_id: int):
+    """Hapus baris insiden berdasarkan id (role sonar_writer, parameterized)."""
+    if insiden_id <= 0:
+        raise HTTPException(status_code=400, detail="ID insiden harus bilangan bulat positif")
+    with get_write_connection() as conn:
+        with conn.cursor(row_factory=dict_row) as cur:
+            cur.execute(
+                "DELETE FROM insiden WHERE id = %s "
+                "RETURNING id, topik, platform, tanggal_kejadian, status_penanganan, sentimen",
+                (insiden_id,),
+            )
+            deleted = cur.fetchone()
+        conn.commit()
+    if not deleted:
+        raise HTTPException(status_code=404, detail=f"Insiden #{insiden_id} tidak ditemukan")
+    deleted["tanggal_kejadian"] = str(deleted["tanggal_kejadian"])
+    return {"status": "deleted", "data": deleted}
+
+
+@app.put("/api/data-operasional/komentar/{komentar_id}", tags=["Data Operasional"])
+async def update_komentar_endpoint(komentar_id: int, payload: KomentarUpdateRequest):
+    """Ubah baris komentar terklasifikasi berdasarkan id (role sonar_writer, parameterized)."""
+    if komentar_id <= 0:
+        raise HTTPException(status_code=400, detail="ID komentar harus bilangan bulat positif")
+    if payload.topik not in INSIDEN_TOPIK or payload.sentimen not in SENTIMEN_VALUES:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "Nilai topik/sentimen di luar whitelist. "
+                f"Topik: {', '.join(INSIDEN_TOPIK)}; "
+                f"Sentimen: {', '.join(SENTIMEN_VALUES)}."
+            ),
+        )
+    sumber = payload.sumber.strip()
+    platform = payload.platform.strip()
+    if not sumber or not platform or not _valid_date(payload.tanggal):
+        raise HTTPException(
+            status_code=400,
+            detail="Sumber dan platform wajib diisi, tanggal harus format YYYY-MM-DD",
+        )
+    with get_write_connection() as conn:
+        with conn.cursor(row_factory=dict_row) as cur:
+            cur.execute(
+                "UPDATE komentar_terklasifikasi "
+                "SET sumber = %s, platform = %s, tanggal = %s, sentimen = %s, "
+                "topik = %s, username = %s, isi_singkat = %s "
+                "WHERE id = %s "
+                "RETURNING id, sumber, platform, tanggal, sentimen, topik, username, isi_singkat",
+                (
+                    sumber,
+                    platform,
+                    payload.tanggal,
+                    payload.sentimen,
+                    payload.topik,
+                    (payload.username or "").strip() or None,
+                    (payload.isi_singkat or "").strip() or None,
+                    komentar_id,
+                ),
+            )
+            updated = cur.fetchone()
+        conn.commit()
+    if not updated:
+        raise HTTPException(status_code=404, detail=f"Komentar #{komentar_id} tidak ditemukan")
+    updated["tanggal"] = str(updated["tanggal"])
+    return {"status": "updated", "data": updated}
+
+
+@app.delete("/api/data-operasional/komentar/{komentar_id}", tags=["Data Operasional"])
+async def delete_komentar_endpoint(komentar_id: int):
+    """Hapus baris komentar terklasifikasi berdasarkan id (role sonar_writer, parameterized)."""
+    if komentar_id <= 0:
+        raise HTTPException(status_code=400, detail="ID komentar harus bilangan bulat positif")
+    with get_write_connection() as conn:
+        with conn.cursor(row_factory=dict_row) as cur:
+            cur.execute(
+                "DELETE FROM komentar_terklasifikasi WHERE id = %s "
+                "RETURNING id, sumber, platform, tanggal, sentimen, topik",
+                (komentar_id,),
+            )
+            deleted = cur.fetchone()
+        conn.commit()
+    if not deleted:
+        raise HTTPException(status_code=404, detail=f"Komentar #{komentar_id} tidak ditemukan")
+    deleted["tanggal"] = str(deleted["tanggal"])
+    return {"status": "deleted", "data": deleted}
 
 @lru_cache(maxsize=1)
 def _load_ui_html_template() -> str:

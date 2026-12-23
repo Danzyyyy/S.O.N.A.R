@@ -2703,7 +2703,97 @@
             margin-top: 0;
         }
 
-        /* Mode Toggles (RAG & Agent) in Chat Subbar */
+        /* Mode Toggles (RAG) in Chat Subbar */
+        .crud-confirm-card {
+            margin-top: 12px;
+            padding: 14px 16px;
+            border-radius: 14px;
+            border: 1px solid var(--accent-border);
+            background: var(--surface-muted);
+        }
+        .crud-confirm-card.destructive {
+            border-color: rgba(229, 72, 77, 0.42);
+            background: var(--danger-soft);
+        }
+        .crud-confirm-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            margin-bottom: 8px;
+            font-size: 13px;
+            font-weight: 700;
+            color: var(--text-primary);
+        }
+        .crud-confirm-meta {
+            font-size: 11px;
+            font-weight: 600;
+            color: var(--text-muted);
+        }
+        .crud-confirm-summary {
+            font-size: 12.5px;
+            line-height: 1.55;
+            color: var(--text-primary);
+            background: var(--surface);
+            border: 1px solid var(--border);
+            border-radius: 10px;
+            padding: 10px 12px;
+            white-space: pre-line;
+            margin-bottom: 12px;
+        }
+        .crud-confirm-actions {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            flex-wrap: wrap;
+        }
+        .crud-btn {
+            padding: 7px 14px;
+            border-radius: 10px;
+            border: 1px solid var(--border-strong);
+            background: var(--surface);
+            color: var(--text-primary);
+            font-size: 12.5px;
+            font-weight: 600;
+            cursor: pointer;
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+        }
+        .crud-btn:disabled {
+            opacity: 0.55;
+            cursor: not-allowed;
+        }
+        .crud-btn.approve {
+            background: var(--accent);
+            border-color: var(--accent);
+            color: #FFFFFF;
+        }
+        .crud-btn.approve.destructive {
+            background: var(--danger);
+            border-color: var(--danger);
+        }
+        .crud-confirm-status {
+            font-size: 12.5px;
+            font-weight: 600;
+            padding: 6px 10px;
+            border-radius: 9px;
+            background: var(--surface);
+            border: 1px solid var(--border);
+            color: var(--text-secondary);
+        }
+        .crud-confirm-status.ok {
+            color: #166534;
+            border-color: rgba(34, 197, 94, 0.45);
+        }
+        html.dark .crud-confirm-status.ok {
+            color: #86EFAC;
+        }
+        .crud-confirm-status.err {
+            color: var(--danger);
+            border-color: rgba(229, 72, 77, 0.45);
+        }
+
         .mode-toggle-pill {
             display: inline-flex;
             align-items: center;
@@ -3602,22 +3692,14 @@
                     </button>
                     <span class="category-chip chip-product" id="chat-category-chip" style="display:none;">Product</span>
                     <span class="chat-session-title" id="chat-session-title">New AI Chat</span>
-                    <span class="chat-mode-indicator" id="rag-indicator" title="Status mode RAG / Agent">
+                    <span class="chat-mode-indicator" id="rag-indicator" title="Status mode RAG">
                         <span class="rag-dot"></span>
-                        <span id="rag-indicator-text">RAG Aktif — jawaban hanya dari dokumen</span>
+                        <span id="rag-indicator-text">RAG Aktif — Agent otomatis (SOP &amp; Data Operasional)</span>
                     </span>
                 </div>
 
                 <div class="chat-subbar-actions">
-                    <label class="mode-toggle-pill rag-off" id="agent-toggle-wrapper" title="Mode Agent (LangGraph): model memutuskan sendiri kapan memanggil tool pencarian SOP.">
-                        <span>Agent</span>
-                        <span class="mode-toggle-switch">
-                            <input type="checkbox" id="agent-toggle" onchange="onAgentToggle(this.checked)">
-                            <span class="mode-toggle-slider"></span>
-                        </span>
-                        <span class="mode-toggle-state" id="agent-toggle-state">Mati</span>
-                    </label>
-                    <label class="mode-toggle-pill" id="rag-toggle-wrapper" title="RAG aktif: jawaban hanya dari dokumen/SOP. RAG mati: jawaban bebas dari pengetahuan model.">
+                    <label class="mode-toggle-pill" id="rag-toggle-wrapper" title="RAG Aktif: Agent otomatis memakai tool SOP &amp; Data Operasional (menolak di luar domain). RAG Mati: Mode Bebas dari pengetahuan umum model tanpa tool.">
                         <span>RAG</span>
                         <span class="mode-toggle-switch">
                             <input type="checkbox" id="rag-toggle" checked onchange="onRagToggle(this.checked)">
@@ -3900,7 +3982,6 @@
         let customFolders = [];
         let currentSelectedModel = localStorage.getItem('sonar_selected_model') || '__OLLAMA_MODEL__';
         let useRag = localStorage.getItem('sonar_use_rag') !== 'false';
-        let agentMode = localStorage.getItem('sonar_agent_mode') === 'true';
         const REFUSAL_PREFIX = 'Maaf, informasi tersebut tidak ada di dokumen';
 
         let currentView = 'dashboard'; // 'dashboard' | 'chat'
@@ -4136,7 +4217,7 @@
         }
 
         // ==========================================================
-        // MODEL SELECTION, RAG & AGENT TOGGLES
+        // MODEL SELECTION & RAG TOGGLE (AGENT OTOMATIS vs MODE BEBAS)
         // ==========================================================
         function onRagToggle(checked) {
             useRag = checked;
@@ -4153,34 +4234,11 @@
             if (toggle) toggle.checked = useRag;
             if (wrapper) wrapper.classList.toggle('rag-off', !useRag);
             if (state) state.textContent = useRag ? 'Aktif' : 'Mati';
-            if (indicator && !agentMode) indicator.classList.toggle('off', !useRag);
-            if (indicatorText && !agentMode) {
+            if (indicator) indicator.classList.toggle('off', !useRag);
+            if (indicatorText) {
                 indicatorText.textContent = useRag
-                    ? 'RAG Aktif — jawaban hanya dari dokumen'
-                    : 'RAG Mati — jawaban bebas dari pengetahuan model';
-            }
-        }
-
-        function onAgentToggle(checked) {
-            agentMode = checked;
-            try { localStorage.setItem('sonar_agent_mode', checked ? 'true' : 'false'); } catch (e) {}
-            updateAgentToggle();
-        }
-
-        function updateAgentToggle() {
-            const toggle = document.getElementById('agent-toggle');
-            const wrapper = document.getElementById('agent-toggle-wrapper');
-            const state = document.getElementById('agent-toggle-state');
-            const indicator = document.getElementById('rag-indicator');
-            const indicatorText = document.getElementById('rag-indicator-text');
-            if (toggle) toggle.checked = agentMode;
-            if (wrapper) wrapper.classList.toggle('rag-off', !agentMode);
-            if (state) state.textContent = agentMode ? 'Aktif' : 'Mati';
-            if (agentMode && indicatorText) {
-                indicatorText.textContent = 'Mode Agent — model memutuskan kapan mencari SOP';
-                if (indicator) indicator.classList.remove('off');
-            } else {
-                updateRagToggle();
+                    ? 'RAG Aktif — Agent otomatis (SOP & Data Operasional)'
+                    : 'Mode Bebas (RAG Mati) — pengetahuan umum model, tanpa SOP/database S.O.N.A.R';
             }
         }
 
@@ -5072,7 +5130,11 @@
         }
 
         function isRefusal(rawText) {
-            return (rawText || '').trimStart().startsWith(REFUSAL_PREFIX);
+            const trimmed = (rawText || '').trimStart();
+            return (
+                trimmed.startsWith(REFUSAL_PREFIX) ||
+                trimmed.startsWith('Maaf, dalam mode agent saya hanya bisa menjawab')
+            );
         }
 
         function sanitizeHtml(html) {
@@ -5367,9 +5429,9 @@
             const messageBody = document.createElement('div');
             messageBody.className = 'message-body';
 
-            const thinkingText = agentMode
-                ? 'mode Agent, memutuskan perlu tool atau tidak...'
-                : (useRag ? 'sedang memproses konteks dokumen...' : 'menjawab tanpa RAG...');
+            const thinkingText = useRag
+                ? 'menganalisis & memilih tool (SOP / Data Operasional)...'
+                : 'menjawab dalam Mode Bebas tanpa SOP/database...';
             const thinkingBadge = document.createElement('div');
             thinkingBadge.className = 'thinking-indicator';
             thinkingBadge.innerHTML = `
@@ -5398,7 +5460,94 @@
             let accumulatedText = '';
             let pendingRenderFrame = null;
 
-            const finalizeBubble = (finalText, actionCopyText) => {
+            const appendSystemChatNote = (noteText) => {
+                const session = getActiveSession();
+                if (session) {
+                    session.messages.push({ role: 'assistant', content: noteText });
+                    session.updatedAt = new Date().toISOString();
+                    saveSessionsToStorage();
+                    renderSessionsList();
+                }
+                const noteRow = document.createElement('div');
+                noteRow.className = 'message-row assistant-row';
+                noteRow.innerHTML = `
+                    <div class="avatar-box"><i data-lucide="check-circle-2" style="width:16px; height:16px;"></i></div>
+                    <div class="message-body">
+                        <div class="assistant-bubble">
+                            <div class="assistant-content">${renderAssistantHtml(noteText)}</div>
+                        </div>
+                    </div>
+                `;
+                messagesFeed.appendChild(noteRow);
+                refreshIcons();
+                chatScrollArea.scrollTop = chatScrollArea.scrollHeight;
+            };
+
+            const createPendingActionCard = (pendingAction) => {
+                const card = document.createElement('div');
+                const isDestructive = Boolean(pendingAction.is_destructive);
+                card.className = 'crud-confirm-card' + (isDestructive ? ' destructive' : '');
+
+                const ttlMin = Math.max(1, Math.round((pendingAction.expires_in_seconds || 300) / 60));
+                const idLabel = pendingAction.record_id ? ` #${pendingAction.record_id}` : '';
+                card.innerHTML = `
+                    <div class="crud-confirm-header">
+                        <span>Konfirmasi: ${escapeHtml(pendingAction.label || pendingAction.aksi)}${escapeHtml(idLabel)}</span>
+                        <span class="crud-confirm-meta">Sekali pakai · ${ttlMin} menit</span>
+                    </div>
+                    <div class="crud-confirm-summary">${escapeHtml(pendingAction.summary || '')}</div>
+                    <div class="crud-confirm-actions">
+                        <button type="button" class="crud-btn approve ${isDestructive ? 'destructive' : ''}">
+                            <i data-lucide="check" style="width:14px; height:14px;"></i>
+                            <span>Setuju</span>
+                        </button>
+                        <button type="button" class="crud-btn cancel">
+                            <i data-lucide="x" style="width:14px; height:14px;"></i>
+                            <span>Batal</span>
+                        </button>
+                    </div>
+                `;
+
+                const actionsEl = card.querySelector('.crud-confirm-actions');
+                const btnApprove = card.querySelector('.crud-btn.approve');
+                const btnCancel = card.querySelector('.crud-btn.cancel');
+
+                const handleDecision = async (decision) => {
+                    btnApprove.disabled = true;
+                    btnCancel.disabled = true;
+                    const endpoint = `/api/agent/actions/${encodeURIComponent(pendingAction.action_id)}/${decision}`;
+                    try {
+                        const res = await fetch(endpoint, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ token: pendingAction.token })
+                        });
+                        const data = await res.json().catch(() => ({}));
+                        if (!res.ok) {
+                            const errMsg = data.detail || `Gagal memproses aksi (HTTP ${res.status})`;
+                            actionsEl.innerHTML = `<span class="crud-confirm-status err">${escapeHtml(errMsg)}</span>`;
+                            appendSystemChatNote(`⚠️ Konfirmasi gagal: ${errMsg}`);
+                            return;
+                        }
+                        if (decision === 'confirm') {
+                            actionsEl.innerHTML = `<span class="crud-confirm-status ok">Disetujui &amp; dieksekusi</span>`;
+                            appendSystemChatNote(`✅ **Aksi dieksekusi:** ${data.summary || 'Perubahan data operasional berhasil disimpan.'}`);
+                        } else {
+                            actionsEl.innerHTML = `<span class="crud-confirm-status">Dibatalkan — tidak ada perubahan data</span>`;
+                            appendSystemChatNote(`ℹ️ **Aksi dibatalkan:** ${data.summary || 'Tidak ada perubahan pada database.'}`);
+                        }
+                    } catch (err) {
+                        actionsEl.innerHTML = `<span class="crud-confirm-status err">Gagal menghubungi server.</span>`;
+                        appendSystemChatNote('⚠️ Gagal menghubungi server saat memproses konfirmasi.');
+                    }
+                };
+
+                btnApprove.addEventListener('click', () => handleDecision('confirm'));
+                btnCancel.addEventListener('click', () => handleDecision('cancel'));
+                return card;
+            };
+
+            const finalizeBubble = (finalText, actionCopyText, pendingAction = null) => {
                 if (pendingRenderFrame) {
                     cancelAnimationFrame(pendingRenderFrame);
                     pendingRenderFrame = null;
@@ -5419,13 +5568,17 @@
                 contentEl.innerHTML = renderAssistantHtml(finalText);
                 assistantBubble.appendChild(contentEl);
 
+                if (pendingAction && pendingAction.action_id && pendingAction.token) {
+                    assistantBubble.appendChild(createPendingActionCard(pendingAction));
+                }
+
                 messageBody.appendChild(createMessageActionBar(actionCopyText != null ? actionCopyText : finalText));
                 refreshIcons();
                 chatScrollArea.scrollTop = chatScrollArea.scrollHeight;
             };
 
             try {
-                if (agentMode) {
+                if (useRag) {
                     const agentRes = await fetch('/api/agent/chat', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
@@ -5451,16 +5604,16 @@
                     accumulatedText = agentData.response || '';
                     const toolsUsed = (agentData.called_tools || []).join(', ');
                     if (toolsUsed) {
-                        accumulatedText += `\n\n*(Mode Agent — tool dipanggil: ${toolsUsed}, ${agentData.tool_rounds || 0} putaran)*`;
+                        accumulatedText += `\n\n*(Agent S.O.N.A.R — tool dipanggil: ${toolsUsed}, ${agentData.tool_rounds || 0} putaran)*`;
                     } else {
-                        accumulatedText += '\n\n*(Mode Agent — dijawab langsung tanpa tool)*';
+                        accumulatedText += '\n\n*(Agent S.O.N.A.R — dijawab langsung tanpa tool)*';
                     }
 
                     current.messages.push({ role: 'assistant', content: accumulatedText });
                     current.updatedAt = new Date().toISOString();
                     saveSessionsToStorage();
                     renderSessionsList();
-                    finalizeBubble(accumulatedText);
+                    finalizeBubble(accumulatedText, null, agentData.pending_action || null);
                     return;
                 }
 
@@ -5472,7 +5625,7 @@
                         history: historyPayload,
                         temperature: 0.2,
                         model: currentSelectedModel,
-                        use_rag: useRag
+                        use_rag: false
                     }),
                     signal: currentAbortController.signal
                 });
@@ -5532,6 +5685,10 @@
                             }
                         }
                     }
+                }
+
+                if (accumulatedText) {
+                    accumulatedText += '\n\n*(Mode Bebas — dijawab dari pengetahuan umum model, tanpa dokumen/database S.O.N.A.R)*';
                 }
 
                 current.messages.push({ role: 'assistant', content: accumulatedText });
@@ -5841,7 +5998,6 @@
         renderChatFolderMenu();
         updateThemeToggleA11y();
         updateRagToggle();
-        updateAgentToggle();
         openDashboard('all');
         checkBackendHealth();
         loadDocuments();

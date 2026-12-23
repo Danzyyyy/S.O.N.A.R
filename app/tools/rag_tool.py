@@ -39,12 +39,14 @@ RAG_TOOL_SCHEMA = {
     "function": {
         "name": "cari_sop_insiden",
         "description": (
-            "WAJIB digunakan sebelum menjawab pertanyaan tentang insiden, SOP, "
-            "aturan, prosedur, SLA, ambang eskalasi, langkah penanganan, QRIS, "
-            "keluhan aplikasi, atau analisis akar masalah sentimen media sosial. "
-            "Tool ini mencari SOP resmi dan komentar netizen yang relevan. "
-            "JANGAN gunakan untuk sapaan, obrolan umum di luar domain S.O.N.A.R, "
-            "atau angka/status data operasional spesifik dari database."
+            "WAJIB digunakan sebelum menjawab pertanyaan tentang SOP, aturan, "
+            "prosedur, SLA, ambang eskalasi, langkah penanganan insiden, "
+            "kebijakan QRIS, atau analisis akar masalah dari dokumen/arsip "
+            "komentar media sosial. Tool ini mencari SOP resmi dan arsip "
+            "komentar netizen yang relevan. JANGAN gunakan untuk sapaan, "
+            "obrolan umum di luar domain S.O.N.A.R, atau pertanyaan jumlah/"
+            "statistik/status penanganan/daftar terbaru data operasional di "
+            "database — untuk data operasional gunakan tool query_data_operasional."
         ),
         "parameters": {
             "type": "object",

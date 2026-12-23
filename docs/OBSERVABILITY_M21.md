@@ -41,16 +41,25 @@ deterministik, provider Ollama/Gemini, UI v2).
      skor rerank teratas, keputusan lolos/gagal + alasannya.
    - Generation `llm_generate` / `llm_generate_stream`: model id,
      provider (Ollama/Gemini) di metadata, input messages,
-     `temperature` + `max_tokens`, output jawaban final (termasuk
+     `temperature` + `max_tokens`, **token usage** (`input`, `output`,
+     `total`, `unit: "TOKENS"`), dan output jawaban final (termasuk
      footer sumber / penanda guard tolak-lalu-bocor). Untuk streaming,
      generation dibuat dan ditutup **di dalam generator** sesudah token
      terakhir, `flush()` di `try/finally`, persis pola modul — badan
      endpoint streaming sudah `return` sebelum token terakhir terkirim.
+   - Trace `sonar_agent` (`POST /api/agent/chat`, Modul 24): mencatat
+     generation `agent_call_model` per panggilan model (lengkap dengan
+     token usage), span `agent_tool:cari_sop_insiden`, dan span
+     `rerank_*` di bawahnya.
    - **Penolakan deterministik** (gerbang gagal, RAG ON): trace
      tercatat **tanpa generation**, output trace menandai
      `deterministic_refusal: true` dan `generation_called: false`.
      Ini bukti buat dosen bahwa pertanyaan di luar konteks berhenti di
      gerbang dan tidak sampai ke model mana pun, termasuk Gemini.
+   - **Kegagalan retrieval/OpenSearch**: bila `embed_text` atau query
+     OpenSearch gagal, sistem tetap fail-open (tidak 500), sementara
+     span `retrieval` dan trace ditandai `level="ERROR"` beserta daftar
+     error-nya agar terlihat di UI Langfuse.
    - **RAG OFF**: trace tetap tercatat, tanpa span retrieval, generation
      dari pengetahuan model. Sapaan murni ditandai `rag_mode: greeting`.
 4. **Fail-open mutlak**: key kosong, `LANGFUSE_ENABLED=false`, server
@@ -61,8 +70,19 @@ deterministik, provider Ollama/Gemini, UI v2).
    observability tidak pernah menghalangi api naik. `GET /health`
    melaporkan `langfuse_enabled`, `langfuse_configured`, dan
    `langfuse_host` — tidak pernah nilai key-nya.
-5. Endpoint agent M24 (`POST /api/agent/chat`) **tidak disentuh** di
-   modul ini; instrumentasinya menyusul saat M24 dilanjutkan.
+5. **Sumber token usage** (penyempurnaan audit 22 Des 2026):
+   - **Ollama** (`/api/chat` non-stream, chunk terakhir `done: true`
+     pada `/api/chat` stream, serta `/api/generate`): `prompt_eval_count`
+     → `usage.input`, `eval_count` → `usage.output`, dan
+     `prompt_eval_count + eval_count` → `usage.total`.
+   - **Gemini** (`generateContent`, `streamGenerateContent?alt=sse`,
+     serta function calling agent): `usageMetadata.promptTokenCount` →
+     `usage.input`, `candidatesTokenCount` → `usage.output`,
+     `totalTokenCount` → `usage.total`.
+   - Bila provider tidak mengembalikan field usage (mis. koneksi
+     terputus di tengah stream), `usage` dibiarkan kosong/`None` dan
+     dicatat di log info — **tidak pernah** mengarang angka dari
+     perkiraan jumlah karakter.
 
 ## Langkah user: buat akun + API key (sekali saja)
 
@@ -124,11 +144,13 @@ Untuk mematikan tracing (mis. data insiden asli): set
   tidak menahan jawaban lama-lama.
 - **RAM tambahan terukur** saat verifikasi 21 Des 2026:
   `langfuse_app` ~203 MiB, `langfuse_db` ~42 MiB, di atas stack lama.
-- Token usage generation belum diisi (Ollama/Gemini jalur ini belum
-  mengembalikan usage yang diteruskan ke SDK); model, provider,
-  temperature, dan max_tokens tercatat.
-- Trace hanya untuk jalur chat utama; `/api/search`, upload, dan agent
-  M24 belum terinstrumentasi.
+- **Keterbatasan yang tersisa:**
+  - Kolom *Scores* di Langfuse masih kosong (evaluasi kualitas ada di
+    harness Modul 22 dan belum di-push otomatis via `trace.score()`).
+  - Bila stream terputus sebelum chunk terakhir dari provider diterima,
+    token usage tidak tersedia dari provider sehingga tetap tercatat 0.
+  - Endpoint `/api/search` dan `/api/upload` belum terinstrumentasi
+    trace Langfuse (fokus pada jalur chat dan agent).
 
 ## Hasil verifikasi
 

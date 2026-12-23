@@ -4,9 +4,11 @@ Dua fungsi terpisah, masing-masing pakai DSN role yang berbeda
 (least privilege sejak awal):
 - get_connection()       -> role sonar_readonly, hanya SELECT.
   Dipakai untuk MENAMPILKAN data (halaman /data-operasional) dan
-  nanti SQL tool (M25).
-- get_write_connection() -> role sonar_writer, hanya INSERT.
-  Dipakai HANYA oleh endpoint POST form /data-operasional.
+  SQL tool baca (M25).
+- get_write_connection() -> role sonar_writer, SELECT/INSERT/UPDATE/DELETE
+  hanya pada tabel insiden & komentar_terklasifikasi (tanpa DDL/admin).
+  Dipakai oleh endpoint CRUD /data-operasional dan eksekusi aksi agent
+  sesudah konfirmasi user.
 
 Jangan pernah tertukar: writer tidak punya izin SELECT, readonly
 tidak punya izin INSERT — PostgreSQL sendiri yang menolak.

@@ -978,6 +978,127 @@
             margin-top: 4px;
         }
 
+        .row-actions {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+        }
+
+        .row-act-btn {
+            width: 28px;
+            height: 28px;
+            border-radius: 8px;
+            border: 1px solid var(--border);
+            background: var(--surface-inner);
+            color: var(--text-secondary);
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            cursor: pointer;
+            transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+        }
+
+        .row-act-btn:hover {
+            background: var(--accent-soft);
+            color: var(--accent);
+            border-color: var(--accent-border);
+        }
+
+        .row-act-btn.danger:hover {
+            background: var(--danger-soft);
+            color: var(--danger);
+            border-color: rgba(229, 72, 77, 0.35);
+        }
+
+        .btn.danger {
+            background: var(--danger);
+            border-color: var(--danger);
+            color: #FFFFFF;
+        }
+
+        .btn.danger:hover {
+            opacity: 0.92;
+        }
+
+        .form-edit-banner {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            padding: 8px 11px;
+            border-radius: var(--radius-control);
+            background: var(--accent-soft);
+            border: 1px solid var(--accent-border);
+            color: var(--accent);
+            font-size: 12px;
+            font-weight: 600;
+            margin-bottom: 12px;
+        }
+
+        .form-error {
+            padding: 9px 11px;
+            border-radius: var(--radius-control);
+            background: var(--danger-soft);
+            border: 1px solid rgba(229, 72, 77, 0.35);
+            color: var(--danger);
+            font-size: 12.5px;
+            margin-bottom: 12px;
+        }
+
+        .confirm-backdrop {
+            position: fixed;
+            inset: 0;
+            background: rgba(11, 13, 18, 0.55);
+            backdrop-filter: blur(4px);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 16px;
+            z-index: 1000;
+        }
+
+        .confirm-dialog {
+            width: 100%;
+            max-width: 440px;
+            background: var(--surface);
+            border: 1px solid var(--border);
+            border-radius: var(--radius-panel);
+            box-shadow: var(--shadow);
+            padding: 20px;
+        }
+
+        .confirm-dialog h3 {
+            font-size: 16px;
+            font-weight: 700;
+            color: var(--text-primary);
+            margin-bottom: 8px;
+        }
+
+        .confirm-dialog p {
+            font-size: 13px;
+            color: var(--text-secondary);
+            line-height: 1.55;
+            margin-bottom: 12px;
+        }
+
+        .confirm-preview {
+            background: var(--surface-muted);
+            border: 1px solid var(--border);
+            border-radius: var(--radius-control);
+            padding: 10px 12px;
+            font-size: 12.5px;
+            color: var(--text-primary);
+            line-height: 1.5;
+            margin-bottom: 16px;
+            white-space: pre-line;
+        }
+
+        .confirm-actions {
+            display: flex;
+            justify-content: flex-end;
+            gap: 8px;
+        }
+
         .hidden {
             display: none !important;
         }
@@ -1219,6 +1340,7 @@
                                     <th>Sentimen</th>
                                     <th>Ringkasan</th>
                                     <th>Username</th>
+                                    <th>Aksi</th>
                                 </tr>
                             </thead>
                             <tbody id="tbody-insiden">
@@ -1240,6 +1362,7 @@
                                     <th>Topik</th>
                                     <th>Username</th>
                                     <th>Isi Singkat</th>
+                                    <th>Aksi</th>
                                 </tr>
                             </thead>
                             <tbody id="tbody-komentar">
@@ -1263,6 +1386,14 @@
                         <button class="form-tab-btn active" id="tab-form-insiden" type="button" onclick="switchFormTab('insiden')">Insiden</button>
                         <button class="form-tab-btn" id="tab-form-komentar" type="button" onclick="switchFormTab('komentar')">Komentar</button>
                     </div>
+
+                    <div id="form-edit-banner" class="form-edit-banner hidden">
+                        <span id="form-edit-label">Mengedit data</span>
+                        <button type="button" class="toast-close" onclick="cancelEditMode()" title="Batal edit" aria-label="Batal edit">
+                            <i data-lucide="x" style="width:14px; height:14px;"></i>
+                        </button>
+                    </div>
+                    <div id="form-error" class="form-error hidden" role="alert"></div>
 
                     <!-- Form Insiden (POST /data-operasional/insiden) -->
                     <form id="form-insiden" action="/data-operasional/insiden" method="post">
@@ -1305,7 +1436,8 @@
                             <label for="insiden-username">Username (opsional)</label>
                             <input id="insiden-username" type="text" name="username" placeholder="mis. @rudi_pratama">
                         </div>
-                        <button class="btn primary btn-submit" type="submit">Tambah Insiden</button>
+                        <button class="btn primary btn-submit" id="btn-submit-insiden" type="submit">Tambah Insiden</button>
+                        <button class="btn btn-submit hidden" id="btn-cancel-insiden" type="button" onclick="cancelEditMode()">Batal Edit</button>
                     </form>
 
                     <!-- Form Komentar (POST /data-operasional/komentar) -->
@@ -1347,16 +1479,32 @@
                             <label for="komentar-isi">Isi singkat (opsional)</label>
                             <input id="komentar-isi" type="text" name="isi_singkat" placeholder="Kutipan singkat komentar">
                         </div>
-                        <button class="btn primary btn-submit" type="submit">Tambah Komentar</button>
+                        <button class="btn primary btn-submit" id="btn-submit-komentar" type="submit">Tambah Komentar</button>
+                        <button class="btn btn-submit hidden" id="btn-cancel-komentar" type="button" onclick="cancelEditMode()">Batal Edit</button>
                     </form>
                 </section>
             </div>
         </main>
     </div>
 
+    <div id="delete-confirm-modal" class="confirm-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="delete-modal-title">
+        <div class="confirm-dialog">
+            <h3 id="delete-modal-title">Konfirmasi Hapus Permanen</h3>
+            <p>Data yang dihapus akan hilang permanen dari database PostgreSQL. Pastikan baris di bawah sudah benar:</p>
+            <div class="confirm-preview" id="delete-modal-preview"></div>
+            <div id="delete-modal-error" class="form-error hidden" role="alert"></div>
+            <div class="confirm-actions">
+                <button type="button" class="btn" onclick="closeDeleteConfirm()">Batal</button>
+                <button type="button" class="btn danger" id="btn-confirm-delete" onclick="confirmDeleteRow()">Hapus Permanen</button>
+            </div>
+        </div>
+    </div>
+
     <script>
         const INITIAL_TAB = '__ACTIVE_TAB__';
         let activeTableTab = INITIAL_TAB === 'komentar' ? 'komentar' : 'insiden';
+        let editingState = null; // { kind: 'insiden'|'komentar', id: number }
+        let pendingDelete = null; // { kind: 'insiden'|'komentar', id: number }
 
         function refreshIcons() {
             if (window.lucide) window.lucide.createIcons();
@@ -1401,15 +1549,233 @@
 
         function switchFormTab(tab) {
             const isInsiden = tab !== 'komentar';
+            if (editingState && editingState.kind !== (isInsiden ? 'insiden' : 'komentar')) {
+                cancelEditMode(true);
+            }
             document.getElementById('tab-form-insiden').classList.toggle('active', isInsiden);
             document.getElementById('tab-form-komentar').classList.toggle('active', !isInsiden);
             document.getElementById('form-insiden').classList.toggle('hidden', !isInsiden);
             document.getElementById('form-komentar').classList.toggle('hidden', isInsiden);
 
+            if (!editingState) {
+                document.getElementById('form-heading').textContent = isInsiden ? 'Tambah Insiden' : 'Tambah Komentar Terklasifikasi';
+                document.getElementById('form-desc').textContent = isInsiden
+                    ? 'Simpan laporan insiden baru ke tabel PostgreSQL via role writer.'
+                    : 'Simpan komentar terklasifikasi baru ke tabel PostgreSQL via role writer.';
+            }
+        }
+
+        function setSentimentValue(targetId, val) {
+            const seg = document.querySelector(`.seg[data-target="${targetId}"]`);
+            if (!seg) return;
+            const btn = seg.querySelector(`button[data-val="${val}"]`) || seg.querySelector('button[data-val="negatif"]');
+            if (btn) selectSentiment(btn);
+        }
+
+        function showFormError(msg) {
+            const el = document.getElementById('form-error');
+            if (!el) return;
+            if (msg) {
+                el.textContent = msg;
+                el.classList.remove('hidden');
+            } else {
+                el.textContent = '';
+                el.classList.add('hidden');
+            }
+        }
+
+        function cancelEditMode(skipReset) {
+            editingState = null;
+            showFormError('');
+            document.getElementById('form-edit-banner').classList.add('hidden');
+            document.getElementById('btn-submit-insiden').textContent = 'Tambah Insiden';
+            document.getElementById('btn-cancel-insiden').classList.add('hidden');
+            document.getElementById('btn-submit-komentar').textContent = 'Tambah Komentar';
+            document.getElementById('btn-cancel-komentar').classList.add('hidden');
+            if (!skipReset) {
+                document.getElementById('form-insiden').reset();
+                document.getElementById('form-komentar').reset();
+                setSentimentValue('insiden-sentimen-val', 'negatif');
+                setSentimentValue('komentar-sentimen-val', 'negatif');
+            }
+            const isInsiden = !document.getElementById('form-insiden').classList.contains('hidden');
             document.getElementById('form-heading').textContent = isInsiden ? 'Tambah Insiden' : 'Tambah Komentar Terklasifikasi';
             document.getElementById('form-desc').textContent = isInsiden
                 ? 'Simpan laporan insiden baru ke tabel PostgreSQL via role writer.'
                 : 'Simpan komentar terklasifikasi baru ke tabel PostgreSQL via role writer.';
+        }
+
+        function startEditInsiden(btn) {
+            const tr = btn.closest('tr');
+            if (!tr) return;
+            const id = Number(tr.dataset.id);
+            editingState = { kind: 'insiden', id };
+            switchFormTab('insiden');
+            showFormError('');
+
+            document.getElementById('insiden-topik').value = tr.dataset.topik || '';
+            document.getElementById('insiden-platform').value = tr.dataset.platform || '';
+            document.getElementById('insiden-tanggal').value = tr.dataset.tanggal || '';
+            document.getElementById('insiden-status').value = tr.dataset.status || '';
+            setSentimentValue('insiden-sentimen-val', tr.dataset.sentimen || 'negatif');
+            document.getElementById('insiden-ringkasan').value = tr.dataset.ringkasan || '';
+            document.getElementById('insiden-username').value = tr.dataset.username || '';
+
+            document.getElementById('form-heading').textContent = `Edit Insiden #${id}`;
+            document.getElementById('form-desc').textContent = 'Perbarui data insiden di PostgreSQL via role writer.';
+            document.getElementById('form-edit-label').textContent = `Mode edit: Insiden #${id}`;
+            document.getElementById('form-edit-banner').classList.remove('hidden');
+            document.getElementById('btn-submit-insiden').textContent = 'Simpan Perubahan';
+            document.getElementById('btn-cancel-insiden').classList.remove('hidden');
+
+            const panel = document.getElementById('form-panel');
+            if (panel) panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+
+        function startEditKomentar(btn) {
+            const tr = btn.closest('tr');
+            if (!tr) return;
+            const id = Number(tr.dataset.id);
+            editingState = { kind: 'komentar', id };
+            switchFormTab('komentar');
+            showFormError('');
+
+            document.getElementById('komentar-sumber').value = tr.dataset.sumber || '';
+            document.getElementById('komentar-platform').value = tr.dataset.platform || '';
+            document.getElementById('komentar-tanggal').value = tr.dataset.tanggal || '';
+            setSentimentValue('komentar-sentimen-val', tr.dataset.sentimen || 'negatif');
+            document.getElementById('komentar-topik').value = tr.dataset.topik || '';
+            document.getElementById('komentar-username').value = tr.dataset.username || '';
+            document.getElementById('komentar-isi').value = tr.dataset.isi || '';
+
+            document.getElementById('form-heading').textContent = `Edit Komentar #${id}`;
+            document.getElementById('form-desc').textContent = 'Perbarui data komentar terklasifikasi di PostgreSQL via role writer.';
+            document.getElementById('form-edit-label').textContent = `Mode edit: Komentar #${id}`;
+            document.getElementById('form-edit-banner').classList.remove('hidden');
+            document.getElementById('btn-submit-komentar').textContent = 'Simpan Perubahan';
+            document.getElementById('btn-cancel-komentar').classList.remove('hidden');
+
+            const panel = document.getElementById('form-panel');
+            if (panel) panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+
+        document.getElementById('form-insiden').addEventListener('submit', async function (e) {
+            if (!editingState || editingState.kind !== 'insiden') return;
+            e.preventDefault();
+            showFormError('');
+            const payload = {
+                topik: document.getElementById('insiden-topik').value,
+                platform: document.getElementById('insiden-platform').value,
+                tanggal_kejadian: document.getElementById('insiden-tanggal').value,
+                status_penanganan: document.getElementById('insiden-status').value,
+                sentimen: document.getElementById('insiden-sentimen-val').value,
+                ringkasan: document.getElementById('insiden-ringkasan').value,
+                username: document.getElementById('insiden-username').value
+            };
+            try {
+                const res = await fetch(`/api/data-operasional/insiden/${editingState.id}`, {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+                const body = await res.json().catch(() => ({}));
+                if (!res.ok) {
+                    showFormError(body.detail || `Gagal menyimpan perubahan (HTTP ${res.status})`);
+                    return;
+                }
+                const msg = encodeURIComponent(`Insiden #${editingState.id} berhasil diperbarui.`);
+                window.location.href = `/data-operasional?tab=insiden&msg=${msg}`;
+            } catch (err) {
+                showFormError('Gagal menghubungi server saat menyimpan perubahan.');
+            }
+        });
+
+        document.getElementById('form-komentar').addEventListener('submit', async function (e) {
+            if (!editingState || editingState.kind !== 'komentar') return;
+            e.preventDefault();
+            showFormError('');
+            const payload = {
+                sumber: document.getElementById('komentar-sumber').value,
+                platform: document.getElementById('komentar-platform').value,
+                tanggal: document.getElementById('komentar-tanggal').value,
+                sentimen: document.getElementById('komentar-sentimen-val').value,
+                topik: document.getElementById('komentar-topik').value,
+                username: document.getElementById('komentar-username').value,
+                isi_singkat: document.getElementById('komentar-isi').value
+            };
+            try {
+                const res = await fetch(`/api/data-operasional/komentar/${editingState.id}`, {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+                const body = await res.json().catch(() => ({}));
+                if (!res.ok) {
+                    showFormError(body.detail || `Gagal menyimpan perubahan (HTTP ${res.status})`);
+                    return;
+                }
+                const msg = encodeURIComponent(`Komentar #${editingState.id} berhasil diperbarui.`);
+                window.location.href = `/data-operasional?tab=komentar&msg=${msg}`;
+            } catch (err) {
+                showFormError('Gagal menghubungi server saat menyimpan perubahan.');
+            }
+        });
+
+        function openDeleteConfirm(kind, btn) {
+            const tr = btn.closest('tr');
+            if (!tr) return;
+            const id = Number(tr.dataset.id);
+            pendingDelete = { kind, id };
+            const preview = document.getElementById('delete-modal-preview');
+            if (kind === 'insiden') {
+                preview.textContent =
+                    `Insiden #${id}\n` +
+                    `Topik: ${tr.dataset.topik || '-'}\n` +
+                    `Platform: ${tr.dataset.platform || '-'} | Tanggal: ${tr.dataset.tanggal || '-'}\n` +
+                    `Status: ${tr.dataset.status || '-'} | Sentimen: ${tr.dataset.sentimen || '-'}\n` +
+                    `Ringkasan: ${tr.dataset.ringkasan || '-'}`;
+            } else {
+                preview.textContent =
+                    `Komentar #${id}\n` +
+                    `Sumber: ${tr.dataset.sumber || '-'}\n` +
+                    `Platform: ${tr.dataset.platform || '-'} | Tanggal: ${tr.dataset.tanggal || '-'}\n` +
+                    `Topik: ${tr.dataset.topik || '-'} | Sentimen: ${tr.dataset.sentimen || '-'}\n` +
+                    `Isi: ${tr.dataset.isi || '-'}`;
+            }
+            const errEl = document.getElementById('delete-modal-error');
+            errEl.textContent = '';
+            errEl.classList.add('hidden');
+            document.getElementById('delete-confirm-modal').classList.remove('hidden');
+        }
+
+        function closeDeleteConfirm() {
+            pendingDelete = null;
+            document.getElementById('delete-confirm-modal').classList.add('hidden');
+        }
+
+        async function confirmDeleteRow() {
+            if (!pendingDelete) return;
+            const { kind, id } = pendingDelete;
+            const btn = document.getElementById('btn-confirm-delete');
+            const errEl = document.getElementById('delete-modal-error');
+            btn.disabled = true;
+            try {
+                const res = await fetch(`/api/data-operasional/${kind}/${id}`, { method: 'DELETE' });
+                const body = await res.json().catch(() => ({}));
+                if (!res.ok) {
+                    errEl.textContent = body.detail || `Gagal menghapus data (HTTP ${res.status})`;
+                    errEl.classList.remove('hidden');
+                    btn.disabled = false;
+                    return;
+                }
+                const label = kind === 'insiden' ? 'Insiden' : 'Komentar';
+                const msg = encodeURIComponent(`${label} #${id} berhasil dihapus.`);
+                window.location.href = `/data-operasional?tab=${kind}&msg=${msg}`;
+            } catch (err) {
+                errEl.textContent = 'Gagal menghubungi server saat menghapus data.';
+                errEl.classList.remove('hidden');
+                btn.disabled = false;
+            }
         }
 
         function focusInsidenForm() {
@@ -1473,7 +1839,7 @@
                 if (!filterEmptyRow) {
                     filterEmptyRow = document.createElement('tr');
                     filterEmptyRow.className = 'empty-row filter-empty-row';
-                    filterEmptyRow.innerHTML = '<td colspan="8">Tidak ada data yang cocok dengan filter saat ini.</td>';
+                    filterEmptyRow.innerHTML = '<td colspan="9">Tidak ada data yang cocok dengan filter saat ini.</td>';
                     tbody.appendChild(filterEmptyRow);
                 }
             } else if (filterEmptyRow) {

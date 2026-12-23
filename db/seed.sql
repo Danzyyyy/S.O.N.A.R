@@ -49,11 +49,11 @@ GRANT CONNECT ON DATABASE sonar_operasional TO sonar_readonly;
 GRANT USAGE ON SCHEMA public TO sonar_readonly;
 GRANT SELECT ON insiden, komentar_terklasifikasi TO sonar_readonly;
 
--- Role write-only: dipakai form /data-operasional (input manusia,
--- bukan LLM) — hanya bisa INSERT. GRANT USAGE, SELECT pada sequence
--- WAJIB supaya INSERT ke kolom SERIAL (nextval()) bisa jalan.
+-- Role writer: dipakai form /data-operasional dan eksekusi CRUD yang
+-- sudah disetujui user — SELECT, INSERT, UPDATE, DELETE hanya pada dua
+-- tabel operasional (bukan admin/superuser, tidak bisa DDL/DROP).
 CREATE ROLE sonar_writer WITH LOGIN PASSWORD 'writer_dev_only';
 GRANT CONNECT ON DATABASE sonar_operasional TO sonar_writer;
 GRANT USAGE ON SCHEMA public TO sonar_writer;
-GRANT INSERT ON insiden, komentar_terklasifikasi TO sonar_writer;
+GRANT SELECT, INSERT, UPDATE, DELETE ON insiden, komentar_terklasifikasi TO sonar_writer;
 GRANT USAGE, SELECT ON SEQUENCE insiden_id_seq, komentar_terklasifikasi_id_seq TO sonar_writer;

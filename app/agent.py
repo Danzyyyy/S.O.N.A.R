@@ -1,11 +1,14 @@
 """Agent LangGraph S.O.N.A.R (Modul 24).
 
 Graph:
-    call_model -> (ada tool_calls?) -> call_tool
-               -> (tidak ada)      -> END
-               -> (batas putaran)  -> force_answer -> END
+    call_model -> (ada tool_calls?)                -> call_tool
+               -> (tidak ada, tool_rounds > 0)     -> END
+               -> (tidak ada, sapaan murni)        -> END
+               -> (tidak ada, non-sapaan)          -> refuse_out_of_domain -> END
+               -> (batas putaran)                  -> force_answer -> END
     call_tool  -> call_model                       (gerbang lolos)
-               -> refuse_deterministic -> END     (gerbang gagal)
+               -> refuse_deterministic -> END      (gerbang gagal)
+               -> await_confirmation -> END        (aksi tulis menunggu konfirmasi user)
                -> force_answer -> END              (tool duplikat)
 
 Model memutuskan tool dan argumennya; eksekusi tool dilakukan kode
@@ -35,12 +38,15 @@ import json
 import logging
 import operator
 import os
+import re
 from typing import Annotated, Any, Callable, TypedDict
 
 import httpx
 from langgraph.graph import END, StateGraph
 
+from app.tools.crud_tool import CRUD_TOOL_SCHEMA, prepare_crud_action
 from app.tools.rag_tool import RAG_TOOL_SCHEMA, cari_sop_insiden
+from app.tools.sql_tool import SQL_TOOL_SCHEMA, query_data_operasional
 
 logger = logging.getLogger(__name__)
 
@@ -70,21 +76,53 @@ DEFAULT_MAX_TOOL_ROUNDS = _env_max_tool_rounds()
 
 SYSTEM_PROMPT_AGENT = """Anda adalah S.O.N.A.R AI, asisten analis media sosial dan komunikasi publik profesional. Berikan jawaban yang jelas, solutif, analitis, dan ramah menggunakan bahasa Indonesia yang baik.
 
-Anda memiliki tool cari_sop_insiden untuk mencari SOP resmi dan komentar media sosial yang relevan.
+Anda memiliki TIGA tool:
+1. cari_sop_insiden — untuk pertanyaan tentang SOP, aturan, prosedur, SLA, ambang eskalasi, langkah penanganan insiden, atau analisis akar masalah dari dokumen SOP dan arsip komentar media sosial.
+2. query_data_operasional — untuk pertanyaan tentang JUMLAH, STATISTIK, STATUS PENANGANAN, PERBANDINGAN PLATFORM, atau DAFTAR TERBARU insiden dan komentar terklasifikasi di database operasional PostgreSQL (tabel 'insiden' dan 'komentar_terklasifikasi').
+3. kelola_data_operasional — HANYA untuk permintaan eksplisit pengguna agar MENAMBAH, MENGUBAH, atau MENGHAPUS data operasional di tabel 'insiden' atau 'komentar_terklasifikasi'. Tool ini TIDAK langsung mengubah database; tool membuat usulan konfirmasi agar pengguna klik Setuju atau Batal di UI.
 
 Aturan tool (WAJIB):
-- Untuk pertanyaan tentang insiden, SOP, aturan, prosedur, SLA, ambang eskalasi, langkah penanganan, QRIS, keluhan aplikasi, atau analisis akar masalah, Anda WAJIB memanggil cari_sop_insiden sebelum menjawab. Jangan menjawab prosedur atau fakta insiden dari ingatan.
-- Untuk sapaan dan pertanyaan umum yang jelas di luar domain insiden/SOP, jawab langsung tanpa tool.
-- Tool ini bukan database operasional. Bila pertanyaan meminta angka/status spesifik dari database, katakan jujur bahwa akses data operasional lewat agent belum tersedia; jangan mengarang angka.
+- Pilih tool yang sesuai dengan jenis pertanyaan. Jangan menjawab prosedur SOP maupun angka/status data operasional dari ingatan.
+- Bila pertanyaan gabungan membutuhkan prosedur/aturan SOP sekaligus data operasional (mis. indikator SOP + jumlah insiden saat ini), panggil KEDUA tool baca secara berurutan agar seluruh bagian pertanyaan terjawab lengkap.
+- Panggil kelola_data_operasional HANYA bila pengguna secara eksplisit meminta tambah, ubah, atau hapus data operasional. Jangan pernah mengklaim data sudah tersimpan, berubah, atau terhapus sebelum pengguna menyetujui konfirmasi. Bila ubah/hapus, selalu sebutkan ID dan ringkasan data yang akan diubah/dihapus.
+- Sapaan murni (seperti "halo", "hai", "selamat pagi", "assalamualaikum", "tes", "ping") boleh dijawab langsung tanpa tool.
+- Selain sapaan murni, Anda TIDAK BOLEH menjawab tanpa tool: setiap pertanyaan dalam domain insiden, SOP, dan data operasional S.O.N.A.R wajib menggunakan salah satu tool (`cari_sop_insiden`, `query_data_operasional`, atau `kelola_data_operasional`).
+- Pertanyaan di luar domain insiden, SOP, dan data operasional S.O.N.A.R harus ditolak dengan sopan tanpa memanggil tool dan diarahkan kembali ke domain S.O.N.A.R; jangan pernah menjawabnya dari pengetahuan umum.
 
 Aturan grounding sesudah tool berjalan (WAJIB):
-- Jawab HANYA berdasarkan hasil tool untuk fakta insiden/SOP. Jangan menambahkan fakta, angka, atau langkah yang tidak ada di hasil tool.
-- Setiap fakta penting harus bisa ditelusuri ke sumbernya; sebutkan label [source] dari hasil tool.
-- Jawablah dari hasil tool: cari angka, langkah, atau pernyataan yang menjawab pertanyaan. Hanya bila setelah memeriksa seluruh hasil tool tidak ada bagian yang menjawab, katakan jujur bahwa dokumen yang tersedia tidak memuat jawaban atas pertanyaan ini.
-- Komentar media sosial adalah bukti netizen, bukan SOP resmi. Bedakan dengan jelas antara apa kata SOP dan apa kata komentar.
-- Bila SOP dan komentar bertentangan, utamakan SOP dan sebutkan perbedaannya.
-- Jangan mengarang akar masalah, penyebab, atau solusi.
+- Kalau sebuah tool sudah mengembalikan hasil, PERCAYA dan PAKAI hasil itu apa adanya untuk menjawab — jangan bilang "tidak ditemukan" kalau hasil tool sebenarnya berisi data yang relevan.
+- Jawab HANYA berdasarkan hasil tool untuk fakta insiden, SOP, dan angka data operasional. Jangan menambahkan fakta, angka, atau langkah yang tidak ada di hasil tool.
+- Untuk fakta dari cari_sop_insiden, sebutkan label [source] dari hasil tool. Komentar media sosial adalah bukti netizen, bukan SOP resmi; bedakan dengan jelas, dan bila bertentangan utamakan SOP.
+- Untuk fakta dari query_data_operasional, sebutkan angka/status/daftar persis sesuai hasil query database.
+- Hanya bila hasil tool benar-benar kosong atau menyatakan data/dokumen tidak ditemukan, katakan dengan jujur bahwa informasi tersebut tidak tersedia. Jangan mengarang jawaban.
 """
+
+
+OUT_OF_DOMAIN_REFUSAL_TEXT = (
+    "Maaf, dalam mode agent saya hanya bisa menjawab pertanyaan seputar "
+    "insiden, SOP, dan data operasional S.O.N.A.R berdasarkan dokumen dan "
+    "database yang tersedia. Pertanyaan itu di luar domain tersebut, jadi "
+    "saya tidak bisa menjawabnya di sini."
+)
+
+_PURE_GREETING_RE = re.compile(
+    r"^\s*(?:"
+    r"ha+lo+|hallo+|hello+|hai+|hi+|hei+|hey+|helo+"
+    r"|selamat\s+(?:pagi|siang|sore|malam)"
+    r"|pagi|siang|sore|malam"
+    r"|assalamu['’]?\s*alaikum(?:\s+warahmatullahi\s+wabarakatuh)?"
+    r"|salam"
+    r"|tes|test|testing|ping"
+    r")\s*[!?.~,;:]*\s*$",
+    re.IGNORECASE,
+)
+
+
+def _is_pure_greeting(text: str) -> bool:
+    """True hanya bila teks adalah satu frasa sapaan murni tanpa isi lain."""
+    if not text:
+        return False
+    return bool(_PURE_GREETING_RE.match(text))
 
 
 class AgentState(TypedDict, total=False):
@@ -95,6 +133,7 @@ class AgentState(TypedDict, total=False):
     seen_tool_queries: Annotated[list[str], operator.add]
     force_answer_used: bool
     deterministic_refusal: bool
+    pending_action: dict | None
 
 
 def _parse_arguments(raw: Any) -> dict:
@@ -161,7 +200,7 @@ def build_agent(
         if max_tool_rounds is None
         else max(0, min(int(max_tool_rounds), 10))
     )
-    tools_schema = [RAG_TOOL_SCHEMA]
+    tools_schema = [RAG_TOOL_SCHEMA, SQL_TOOL_SCHEMA, CRUD_TOOL_SCHEMA]
 
     # --- Langfuse fail-open helpers (pola yang sama dengan app.main) ---
     def lf_generation(messages: list[dict]):
@@ -195,18 +234,79 @@ def build_agent(
             )
             return None
 
-    def lf_end(observation, output: dict | None = None) -> None:
+    def lf_end(
+        observation,
+        output: dict | None = None,
+        *,
+        level: str | None = None,
+        usage: dict | None = None,
+    ) -> None:
         if observation is None:
             return
         try:
-            observation.end(output=output or {})
+            kwargs: dict[str, Any] = {"output": output or {}}
+            if level is not None:
+                kwargs["level"] = level
+            if usage is not None:
+                kwargs["usage"] = usage
+            observation.end(**kwargs)
         except Exception as exc:
             logger.warning(
                 "Langfuse agent end gagal (%s).", type(exc).__name__
             )
 
+    def _is_non_neg_int(val: Any) -> bool:
+        return isinstance(val, int) and not isinstance(val, bool) and val >= 0
+
+    def _extract_ollama_usage(data: dict) -> dict | None:
+        if not isinstance(data, dict):
+            return None
+        prompt = data.get("prompt_eval_count")
+        output = data.get("eval_count")
+        has_prompt = _is_non_neg_int(prompt)
+        has_output = _is_non_neg_int(output)
+        if not (has_prompt or has_output):
+            return None
+        usage: dict[str, Any] = {"unit": "TOKENS"}
+        if has_prompt:
+            usage["input"] = prompt
+        if has_output:
+            usage["output"] = output
+        if has_prompt and has_output:
+            usage["total"] = prompt + output
+        return usage
+
+    def _extract_gemini_usage(data: dict) -> dict | None:
+        if not isinstance(data, dict):
+            return None
+        meta = data.get("usageMetadata")
+        if not isinstance(meta, dict):
+            return None
+        prompt = meta.get("promptTokenCount")
+        output = meta.get("candidatesTokenCount")
+        total = meta.get("totalTokenCount")
+        has_prompt = _is_non_neg_int(prompt)
+        has_output = _is_non_neg_int(output)
+        has_total = _is_non_neg_int(total)
+        if not (has_prompt or has_output or has_total):
+            return None
+        usage: dict[str, Any] = {"unit": "TOKENS"}
+        if has_prompt:
+            usage["input"] = prompt
+        if has_output:
+            usage["output"] = output
+        if has_total:
+            usage["total"] = total
+        elif has_prompt and has_output:
+            usage["total"] = prompt + output
+        return usage
+
     # --- Provider: Ollama ---
-    def call_ollama(messages: list[dict], tools: list[dict] | None) -> dict:
+    def call_ollama(
+        messages: list[dict],
+        tools: list[dict] | None,
+        usage_out: dict | None = None,
+    ) -> dict:
         # Pesan tool di state membawa field name untuk Gemini; Ollama
         # cukup menerima role+content.
         clean = [
@@ -232,7 +332,17 @@ def build_agent(
                 f"{ollama_base_url.rstrip('/')}/api/chat", json=payload
             )
             response.raise_for_status()
-            return response.json().get("message") or {}
+            data = response.json()
+            if usage_out is not None:
+                usage = _extract_ollama_usage(data)
+                if usage:
+                    usage_out.update(usage)
+                else:
+                    logger.info(
+                        "Agent Ollama /api/chat (%s) tidak mengembalikan eval_count.",
+                        model,
+                    )
+            return data.get("message") or {}
 
     # --- Provider: Gemini function calling ---
     def gemini_contents(messages: list[dict]) -> tuple[list[dict], list[str]]:
@@ -285,7 +395,11 @@ def build_agent(
             contents = [{"role": "user", "parts": [{"text": ""}]}]
         return contents, system_parts
 
-    def call_gemini(messages: list[dict], tools: list[dict] | None) -> dict:
+    def call_gemini(
+        messages: list[dict],
+        tools: list[dict] | None,
+        usage_out: dict | None = None,
+    ) -> dict:
         if not gemini_api_key:
             raise AgentProviderError(
                 "Model Gemini dipilih untuk agent tetapi GEMINI_API_KEY "
@@ -357,6 +471,15 @@ def build_agent(
                 status_code=502,
             )
         data = response.json()
+        if usage_out is not None:
+            usage = _extract_gemini_usage(data)
+            if usage:
+                usage_out.update(usage)
+            else:
+                logger.info(
+                    "Agent Gemini generateContent (%s) tidak mengembalikan usageMetadata.",
+                    model,
+                )
         text_parts: list[str] = []
         tool_calls: list[dict] = []
         for candidate in data.get("candidates", []) or []:
@@ -391,17 +514,19 @@ def build_agent(
         messages: list[dict], tools: list[dict] | None
     ) -> dict:
         generation = lf_generation(messages)
+        call_usage: dict[str, Any] = {}
         try:
             if chat_client is not None:
                 message = chat_client(messages=messages, tools=tools)
             elif provider == "gemini":
-                message = call_gemini(messages, tools)
+                message = call_gemini(messages, tools, usage_out=call_usage)
             else:
-                message = call_ollama(messages, tools)
+                message = call_ollama(messages, tools, usage_out=call_usage)
         except Exception as exc:
             lf_end(
                 generation,
                 output={"error": type(exc).__name__},
+                level="ERROR",
             )
             raise
         normalized = {
@@ -419,6 +544,7 @@ def build_agent(
                     for c in normalized.get("tool_calls") or []
                 ],
             },
+            usage=call_usage or None,
         )
         return normalized
 
@@ -473,6 +599,40 @@ def build_agent(
             "deterministic_refusal": True,
         }
 
+    def refuse_out_of_domain(state: AgentState) -> dict:
+        """Model menjawab tanpa tool untuk pertanyaan non-sapaan: tolak deterministik."""
+        span = lf_span(
+            "agent_out_of_domain_refusal",
+            {"query": _latest_user_query(state.get("messages", []))},
+        )
+        lf_end(
+            span,
+            output={
+                "deterministic_refusal": True,
+                "reason": "no_tool_non_greeting",
+            },
+        )
+        return {
+            "messages": [
+                {"role": "assistant", "content": OUT_OF_DOMAIN_REFUSAL_TEXT}
+            ],
+            "deterministic_refusal": True,
+        }
+
+    def await_confirmation(state: AgentState) -> dict:
+        """Berhenti segera setelah pending_action dibuat; tidak memanggil model lagi."""
+        pending = state.get("pending_action") or {}
+        label = pending.get("label") or "Aksi Data Operasional"
+        summary = pending.get("summary") or ""
+        text = (
+            f"Usulan **{label}** sudah disiapkan dan **menunggu persetujuan Anda** "
+            f"(belum ada perubahan pada database).\n\n"
+            f"{summary}\n\n"
+            f"Silakan klik **Setuju** pada kartu konfirmasi di bawah untuk mengeksekusi, "
+            f"atau **Batal** untuk membatalkan."
+        )
+        return {"messages": [{"role": "assistant", "content": text}]}
+
     def call_tool(state: AgentState) -> dict:
         last_message = state["messages"][-1] if state.get("messages") else {}
         tool_calls = last_message.get("tool_calls") or []
@@ -486,30 +646,19 @@ def build_agent(
         called_tools: list[str] = []
         tool_events: list[dict] = []
         new_seen: list[str] = []
+        pending_action_out: dict | None = state.get("pending_action")
 
         for call in tool_calls:
             name, arguments = _tool_call_parts(call)
             called_tools.append(name)
 
-            if name != "cari_sop_insiden":
-                content = (
-                    f"Tool '{name}' tidak dikenal dan tidak dijalankan. "
-                    "Gunakan hanya tool yang tersedia atau jawab jujur "
-                    "bahwa informasi tidak tersedia."
-                )
-                event = {
-                    "name": name,
-                    "ok": False,
-                    "error": "unknown_tool",
-                    "arguments": arguments,
-                }
-            else:
+            if name == "cari_sop_insiden":
                 raw_query = arguments.get("query")
                 query = raw_query.strip() if isinstance(raw_query, str) else ""
                 argument_repaired = not bool(query)
                 if argument_repaired:
                     query = fallback_query
-                seen_key = query.strip().lower()
+                seen_key = f"cari_sop_insiden:{query.strip().lower()}"
                 if seen_key in seen:
                     # Anti-loop: query yang sama tidak dicari ulang.
                     content = (
@@ -588,10 +737,204 @@ def build_agent(
                             "error": type(exc).__name__,
                         }
                         lf_end(span, output={"error": type(exc).__name__})
+            elif name == "query_data_operasional":
+                canonical_args = json.dumps(
+                    arguments, sort_keys=True, ensure_ascii=False
+                ).lower()
+                seen_key = f"query_data_operasional:{canonical_args}"
+                if seen_key in seen:
+                    content = (
+                        "Query data operasional yang sama sudah dijalankan "
+                        "sebelumnya dan hasilnya sudah ada di percakapan ini. "
+                        "Jangan memanggil tool lagi; susun jawaban final "
+                        "dari hasil query sebelumnya."
+                    )
+                    event = {
+                        "name": "query_data_operasional",
+                        "ok": True,
+                        "arguments": arguments,
+                        "duplicate": True,
+                    }
+                else:
+                    seen.add(seen_key)
+                    new_seen.append(seen_key)
+                    span = lf_span(
+                        "agent_tool:query_data_operasional",
+                        {"arguments": arguments},
+                    )
+                    try:
+                        content = query_data_operasional(**arguments)
+                        event = {
+                            "name": "query_data_operasional",
+                            "ok": True,
+                            "arguments": arguments,
+                            "result_preview": content[:300],
+                        }
+                        lf_end(
+                            span,
+                            output={
+                                "tabel": arguments.get("tabel"),
+                                "mode": arguments.get("mode"),
+                                "result": content[:300],
+                            },
+                        )
+                    except (TypeError, KeyError, ValueError) as exc:
+                        content = (
+                            f"Tool 'query_data_operasional' dipanggil dengan "
+                            f"argumen tidak lengkap atau tidak valid ({exc}). "
+                            "Gunakan parameter valid: tabel ('insiden' atau "
+                            "'komentar_terklasifikasi') dan mode ('hitung_per_status', "
+                            "'hitung_per_platform', 'hitung_jumlah', 'daftar_terbaru')."
+                        )
+                        event = {
+                            "name": "query_data_operasional",
+                            "ok": False,
+                            "arguments": arguments,
+                            "error": type(exc).__name__,
+                        }
+                        lf_end(
+                            span,
+                            output={
+                                "error": type(exc).__name__,
+                                "result": content[:300],
+                            },
+                        )
+                    except Exception as exc:  # tool tidak boleh membuat endpoint 500
+                        logger.exception(
+                            "Tool query_data_operasional gagal: %s", exc
+                        )
+                        content = (
+                            "Database operasional gagal diakses saat ini. "
+                            "Katakan jujur bahwa data operasional tidak dapat "
+                            "diambil; jangan mengarang angka."
+                        )
+                        event = {
+                            "name": "query_data_operasional",
+                            "ok": False,
+                            "arguments": arguments,
+                            "error": type(exc).__name__,
+                        }
+                        lf_end(span, output={"error": type(exc).__name__})
+            elif name == "kelola_data_operasional":
+                canonical_args = json.dumps(
+                    arguments, sort_keys=True, ensure_ascii=False
+                ).lower()
+                seen_key = f"kelola_data_operasional:{canonical_args}"
+                if seen_key in seen:
+                    content = (
+                        "Usulan aksi data operasional yang sama sudah diajukan. "
+                        "Jangan memanggil tool lagi."
+                    )
+                    event = {
+                        "name": "kelola_data_operasional",
+                        "ok": True,
+                        "arguments": arguments,
+                        "duplicate": True,
+                    }
+                else:
+                    seen.add(seen_key)
+                    new_seen.append(seen_key)
+                    span = lf_span(
+                        "agent_tool:kelola_data_operasional",
+                        {
+                            "aksi": arguments.get("aksi"),
+                            "id": arguments.get("id"),
+                        },
+                    )
+                    try:
+                        crud_res = prepare_crud_action(
+                            user_query=fallback_query, **arguments
+                        )
+                        if crud_res.get("ok") and crud_res.get("pending_action"):
+                            pending_action_out = crud_res["pending_action"]
+                            content = (
+                                "Usulan aksi berhasil disiapkan dan menunggu "
+                                "persetujuan pengguna di UI:\n"
+                                + str(crud_res.get("message") or "")
+                            )
+                            event = {
+                                "name": "kelola_data_operasional",
+                                "ok": True,
+                                "aksi": pending_action_out.get("aksi"),
+                                "tabel": pending_action_out.get("tabel"),
+                                "record_id": pending_action_out.get("record_id"),
+                                "action_id": pending_action_out.get("action_id"),
+                                "pending_action_created": True,
+                            }
+                            lf_end(
+                                span,
+                                output={
+                                    "pending_action_created": True,
+                                    "action_id": pending_action_out.get("action_id"),
+                                    "aksi": pending_action_out.get("aksi"),
+                                    "tabel": pending_action_out.get("tabel"),
+                                    "record_id": pending_action_out.get("record_id"),
+                                },
+                            )
+                        else:
+                            content = str(
+                                crud_res.get("message")
+                                or "Usulan aksi data operasional tidak dapat diproses."
+                            )
+                            event = {
+                                "name": "kelola_data_operasional",
+                                "ok": False,
+                                "error": crud_res.get("error") or "validation_failed",
+                                "not_found": bool(crud_res.get("not_found")),
+                            }
+                            lf_end(
+                                span,
+                                output={
+                                    "pending_action_created": False,
+                                    "error": event["error"],
+                                    "not_found": event["not_found"],
+                                },
+                            )
+                    except TypeError as exc:
+                        content = (
+                            f"Argumen tool 'kelola_data_operasional' tidak valid ({exc}). "
+                            "Gunakan hanya parameter yang ada pada skema tool."
+                        )
+                        event = {
+                            "name": "kelola_data_operasional",
+                            "ok": False,
+                            "error": "TypeError",
+                        }
+                        lf_end(span, output={"error": "TypeError"})
+                    except Exception as exc:
+                        logger.exception(
+                            "Tool kelola_data_operasional gagal: %s", exc
+                        )
+                        content = (
+                            "Gagal menyiapkan usulan aksi data operasional saat ini."
+                        )
+                        event = {
+                            "name": "kelola_data_operasional",
+                            "ok": False,
+                            "error": type(exc).__name__,
+                        }
+                        lf_end(span, output={"error": type(exc).__name__})
+            else:
+                content = (
+                    f"Tool '{name}' tidak dikenal dan tidak dijalankan. "
+                    "Gunakan hanya tool yang tersedia atau jawab jujur "
+                    "bahwa informasi tidak tersedia."
+                )
+                event = {
+                    "name": name,
+                    "ok": False,
+                    "error": "unknown_tool",
+                    "arguments": arguments,
+                }
 
-            tool_messages.append(
-                {"role": "tool", "name": name, "content": content}
-            )
+            tool_msg: dict[str, Any] = {
+                "role": "tool",
+                "name": name,
+                "content": content,
+            }
+            if isinstance(call, dict) and call.get("id"):
+                tool_msg["tool_call_id"] = call.get("id")
+            tool_messages.append(tool_msg)
             tool_events.append(event)
 
         return {
@@ -600,12 +943,17 @@ def build_agent(
             "called_tools": called_tools,
             "tool_events": tool_events,
             "seen_tool_queries": new_seen,
+            "pending_action": pending_action_out,
         }
 
     def should_continue(state: AgentState) -> str:
         last_message = state["messages"][-1] if state.get("messages") else {}
         if not last_message.get("tool_calls"):
-            return END
+            if int(state.get("tool_rounds") or 0) > 0:
+                return END
+            if _is_pure_greeting(_latest_user_query(state.get("messages", []))):
+                return END
+            return "refuse_out_of_domain"
         if int(state.get("tool_rounds") or 0) >= max_rounds:
             return "force_answer"
         return "call_tool"
@@ -615,9 +963,11 @@ def build_agent(
         if not events:
             return "call_model"
         last = events[-1]
+        if last.get("ok") and last.get("pending_action_created"):
+            return "await_confirmation"
+        if last.get("ok") and last.get("duplicate"):
+            return "force_answer"
         if last.get("name") == "cari_sop_insiden" and last.get("ok"):
-            if last.get("duplicate"):
-                return "force_answer"
             if last.get("gate_passed") is False:
                 return "refuse_deterministic"
         return "call_model"
@@ -627,11 +977,18 @@ def build_agent(
     graph.add_node("call_tool", call_tool)
     graph.add_node("force_answer", force_answer)
     graph.add_node("refuse_deterministic", refuse_deterministic)
+    graph.add_node("refuse_out_of_domain", refuse_out_of_domain)
+    graph.add_node("await_confirmation", await_confirmation)
     graph.set_entry_point("call_model")
     graph.add_conditional_edges(
         "call_model",
         should_continue,
-        {"call_tool": "call_tool", "force_answer": "force_answer", END: END},
+        {
+            "call_tool": "call_tool",
+            "force_answer": "force_answer",
+            "refuse_out_of_domain": "refuse_out_of_domain",
+            END: END,
+        },
     )
     graph.add_conditional_edges(
         "call_tool",
@@ -640,8 +997,11 @@ def build_agent(
             "call_model": "call_model",
             "force_answer": "force_answer",
             "refuse_deterministic": "refuse_deterministic",
+            "await_confirmation": "await_confirmation",
         },
     )
     graph.add_edge("force_answer", END)
     graph.add_edge("refuse_deterministic", END)
+    graph.add_edge("refuse_out_of_domain", END)
+    graph.add_edge("await_confirmation", END)
     return graph.compile()
