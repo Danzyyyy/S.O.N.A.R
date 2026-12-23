@@ -26,8 +26,23 @@ CREATE TABLE komentar_terklasifikasi (
     sentimen VARCHAR(20) NOT NULL CHECK (sentimen IN ('positif', 'netral', 'negatif')),
     topik VARCHAR(50) NOT NULL,
     username VARCHAR(100),
-    isi_singkat TEXT
+    isi_singkat TEXT,
+    external_key VARCHAR(120) UNIQUE
 );
+
+CREATE TABLE topik_terdaftar (
+    nama VARCHAR(50) PRIMARY KEY,
+    scope VARCHAR(20) NOT NULL CHECK (scope IN ('insiden', 'komentar', 'keduanya')),
+    sumber VARCHAR(30) NOT NULL CHECK (sumber IN ('seed', 'import')),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+INSERT INTO topik_terdaftar (nama, scope, sumber) VALUES
+('QRIS timeout', 'keduanya', 'seed'),
+('QRIS double debit', 'keduanya', 'seed'),
+('bug v2.4', 'keduanya', 'seed'),
+('CS lambat', 'keduanya', 'seed'),
+('lainnya', 'keduanya', 'seed');
 
 -- Data awal minimal (starting point) — satu baris per skenario uji
 -- S.O.N.A.R (QRIS timeout/double debit, bug v2.4, CS lambat).
@@ -47,13 +62,14 @@ INSERT INTO komentar_terklasifikasi (sumber, platform, tanggal, sentimen, topik,
 CREATE ROLE sonar_readonly WITH LOGIN PASSWORD 'readonly_dev_only';
 GRANT CONNECT ON DATABASE sonar_operasional TO sonar_readonly;
 GRANT USAGE ON SCHEMA public TO sonar_readonly;
-GRANT SELECT ON insiden, komentar_terklasifikasi TO sonar_readonly;
+GRANT SELECT ON insiden, komentar_terklasifikasi, topik_terdaftar TO sonar_readonly;
 
--- Role writer: dipakai form /data-operasional dan eksekusi CRUD yang
--- sudah disetujui user — SELECT, INSERT, UPDATE, DELETE hanya pada dua
--- tabel operasional (bukan admin/superuser, tidak bisa DDL/DROP).
+-- Role writer: dipakai form /data-operasional, eksekusi CRUD yang
+-- sudah disetujui user, dan skrip import CSV — bukan admin/superuser,
+-- tidak bisa DDL/DROP. Pada topik_terdaftar hanya SELECT/INSERT.
 CREATE ROLE sonar_writer WITH LOGIN PASSWORD 'writer_dev_only';
 GRANT CONNECT ON DATABASE sonar_operasional TO sonar_writer;
 GRANT USAGE ON SCHEMA public TO sonar_writer;
 GRANT SELECT, INSERT, UPDATE, DELETE ON insiden, komentar_terklasifikasi TO sonar_writer;
+GRANT SELECT, INSERT ON topik_terdaftar TO sonar_writer;
 GRANT USAGE, SELECT ON SEQUENCE insiden_id_seq, komentar_terklasifikasi_id_seq TO sonar_writer;

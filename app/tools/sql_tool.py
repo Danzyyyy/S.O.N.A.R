@@ -8,11 +8,15 @@ membuka koneksi, lalu menyusun query SQL tetap dengan placeholder ``%s``
 yang menggunakan role ``sonar_readonly`` (SELECT-only).
 """
 
+import copy
+import logging
 from typing import Any
 
 import psycopg
 
 from app.db import get_connection
+
+logger = logging.getLogger(__name__)
 
 ALLOWED_TABLES = ("insiden", "komentar_terklasifikasi")
 ALLOWED_MODES = (
@@ -134,6 +138,62 @@ SQL_TOOL_SCHEMA = {
 }
 
 
+def get_registered_topics(scope: str | None = None) -> tuple[str, ...]:
+    """Baca daftar topik terdaftar dari tabel ``topik_terdaftar`` (role readonly).
+
+    - ``scope == 'insiden'`` selalu mengembalikan ``ALLOWED_TOPIK`` (5 topik insiden
+      bawaan yang tertutup oleh CHECK constraint database).
+    - Untuk ``scope == 'komentar'`` atau ``None``: mengembalikan ``ALLOWED_TOPIK``
+      UNION seluruh topik dari ``topik_terdaftar`` (urutan bawaan dulu, lalu
+      topik tambahan terurut alfabet).
+    - Fail-open: bila database/tabel tidak tersedia, fallback ke ``ALLOWED_TOPIK``.
+    """
+    if scope == "insiden":
+        return ALLOWED_TOPIK
+
+    merged: list[str] = list(ALLOWED_TOPIK)
+    seen_lower = {t.lower() for t in merged}
+    extras: list[str] = []
+    try:
+        with get_connection() as conn:
+            with conn.cursor() as cur:
+                if scope == "komentar":
+                    cur.execute(
+                        "SELECT nama FROM topik_terdaftar "
+                        "WHERE scope IN ('komentar', 'keduanya') "
+                        "ORDER BY nama ASC"
+                    )
+                else:
+                    cur.execute(
+                        "SELECT nama FROM topik_terdaftar ORDER BY nama ASC"
+                    )
+                for (nama,) in cur.fetchall():
+                    clean = str(nama or "").strip()
+                    if clean and clean.lower() not in seen_lower:
+                        seen_lower.add(clean.lower())
+                        extras.append(clean)
+    except psycopg.Error as exc:
+        logger.warning(
+            "Gagal membaca topik_terdaftar (%s); fallback ke ALLOWED_TOPIK.",
+            type(exc).__name__,
+        )
+    return tuple(merged + extras)
+
+
+def build_sql_tool_schema(
+    allowed_topics: tuple[str, ...] | list[str] | None = None,
+) -> dict[str, Any]:
+    """Bangun salinan SQL_TOOL_SCHEMA dengan enum topik data-driven terbaru."""
+    topics = (
+        tuple(allowed_topics)
+        if allowed_topics is not None
+        else get_registered_topics()
+    )
+    schema = copy.deepcopy(SQL_TOOL_SCHEMA)
+    schema["function"]["parameters"]["properties"]["topik"]["enum"] = list(topics)
+    return schema
+
+
 def _normalize_optional(
     value: Any,
     canonical_map: dict[str, str],
@@ -225,6 +285,7 @@ def query_data_operasional(
     topik: str | None = None,
     platform: str | None = None,
     limit: int | None = None,
+    allowed_topics: tuple[str, ...] | list[str] | None = None,
 ) -> str:
     """Jalankan query terbatasi ke database operasional lewat role sonar_readonly."""
     if not isinstance(tabel, str) or tabel.strip() not in _TABLE_SQL:
@@ -254,8 +315,26 @@ def query_data_operasional(
     if err:
         return err
 
+    if table_key == "insiden":
+        effective_topics: tuple[str, ...] = ALLOWED_TOPIK
+        topik_map = _TOPIK_CANONICAL
+    else:
+        if allowed_topics is not None:
+            effective_topics = tuple(allowed_topics)
+        elif (
+            topik is None
+            or (
+                isinstance(topik, str)
+                and (not topik.strip() or topik.strip().lower() in _TOPIK_CANONICAL)
+            )
+        ):
+            effective_topics = ALLOWED_TOPIK
+        else:
+            effective_topics = get_registered_topics("komentar")
+        topik_map = {v.lower(): v for v in effective_topics}
+
     norm_topik, err = _normalize_optional(
-        topik, _TOPIK_CANONICAL, "topik", ALLOWED_TOPIK
+        topik, topik_map, "topik", effective_topics
     )
     if err:
         return err

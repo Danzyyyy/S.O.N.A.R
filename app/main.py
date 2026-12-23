@@ -22,6 +22,13 @@ from app.preprocessing import load_slang_dict, normalize_comment
 from psycopg.rows import dict_row
 
 from app.db import get_connection, get_write_connection
+from app.import_komentar import (
+    CSV_IMPORT_MAX_BYTES,
+    CsvImportValidationError,
+    decode_csv_bytes,
+    derive_sumber_from_filename,
+    import_komentar_csv_text,
+)
 from app.agent import (
     DEFAULT_MAX_TOOL_ROUNDS,
     SYSTEM_PROMPT_AGENT,
@@ -38,6 +45,7 @@ from app.tools.sql_tool import (
     ALLOWED_SENTIMEN,
     ALLOWED_STATUS,
     ALLOWED_TOPIK,
+    get_registered_topics,
 )
 
 logger = logging.getLogger(__name__)
@@ -2577,13 +2585,34 @@ def fetch_insiden() -> list[dict]:
             return cur.fetchall()
 
 
-def fetch_komentar_terklasifikasi() -> list[dict]:
-    """Daftar komentar terklasifikasi terbaru dulu (role readonly)."""
+KOMENTAR_PAGE_SIZE = 50
+
+
+def fetch_komentar_stats() -> tuple[int, int]:
+    """Kembalikan (total_komentar, total_komentar_negatif) dari seluruh tabel."""
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT COUNT(*), COUNT(*) FILTER (WHERE LOWER(sentimen) = 'negatif') "
+                "FROM komentar_terklasifikasi"
+            )
+            row = cur.fetchone()
+            return (int(row[0]), int(row[1])) if row else (0, 0)
+
+
+def fetch_komentar_terklasifikasi(
+    limit: int = KOMENTAR_PAGE_SIZE, offset: int = 0
+) -> list[dict]:
+    """Daftar komentar terklasifikasi terbaru dulu dengan paginasi (role readonly)."""
+    safe_limit = max(1, min(int(limit), 200))
+    safe_offset = max(0, int(offset))
     with get_connection() as conn:
         with conn.cursor(row_factory=dict_row) as cur:
             cur.execute(
                 "SELECT id, sumber, platform, tanggal, sentimen, topik, username, "
-                "isi_singkat FROM komentar_terklasifikasi ORDER BY id DESC"
+                "isi_singkat FROM komentar_terklasifikasi "
+                "ORDER BY id DESC LIMIT %s OFFSET %s",
+                (safe_limit, safe_offset),
             )
             return cur.fetchall()
 
@@ -2688,11 +2717,46 @@ def _komentar_rows(rows: list[dict]) -> str:
     return "\n".join(out)
 
 
+def _komentar_pagination_html(page: int, per_page: int, total: int) -> str:
+    if total <= per_page:
+        return ""
+    total_pages = max(1, (total + per_page - 1) // per_page)
+    start_idx = (page - 1) * per_page + 1
+    end_idx = min(page * per_page, total)
+    prev_html = (
+        f'<a class="btn" href="/data-operasional?tab=komentar&amp;page={page - 1}" '
+        f'style="padding:5px 10px; font-size:12px; text-decoration:none;">&larr; Sebelumnya</a>'
+        if page > 1
+        else '<span style="opacity:0.45; font-size:12px;">&larr; Sebelumnya</span>'
+    )
+    next_html = (
+        f'<a class="btn" href="/data-operasional?tab=komentar&amp;page={page + 1}" '
+        f'style="padding:5px 10px; font-size:12px; text-decoration:none;">Berikutnya &rarr;</a>'
+        if page < total_pages
+        else '<span style="opacity:0.45; font-size:12px;">Berikutnya &rarr;</span>'
+    )
+    return (
+        '<div style="display:flex; align-items:center; justify-content:space-between; '
+        'padding:10px 14px; border-top:1px solid var(--border); font-size:12.5px; '
+        'color:var(--text-secondary);">'
+        f"<span>Menampilkan {start_idx}–{end_idx} dari {total} komentar "
+        f"(halaman {page}/{total_pages})</span>"
+        f'<div style="display:flex; gap:10px; align-items:center;">{prev_html}{next_html}</div>'
+        "</div>"
+    )
+
+
 def _render_data_ops_page(
     message: Optional[str],
     insiden: list[dict],
     komentar: list[dict],
     active_tab: str = "insiden",
+    *,
+    komentar_total: Optional[int] = None,
+    komentar_negatif: Optional[int] = None,
+    komentar_page: int = 1,
+    komentar_per_page: int = KOMENTAR_PAGE_SIZE,
+    komentar_topics: Optional[tuple[str, ...]] = None,
 ) -> str:
     message_html = (
         '<div class="toast-banner" id="ops-toast" role="status" aria-live="polite">'
@@ -2710,21 +2774,28 @@ def _render_data_ops_page(
     count_insiden_baru = sum(
         1 for r in insiden if str(r.get("status_penanganan") or "").lower() == "baru"
     )
-    count_komentar = len(komentar)
-    count_negatif = sum(
-        1 for r in komentar if str(r.get("sentimen") or "").lower() == "negatif"
+    count_komentar = len(komentar) if komentar_total is None else int(komentar_total)
+    count_negatif = (
+        sum(1 for r in komentar if str(r.get("sentimen") or "").lower() == "negatif")
+        if komentar_negatif is None
+        else int(komentar_negatif)
     )
     pct_negatif = f"{round((count_negatif / count_komentar) * 100)}%" if count_komentar > 0 else "0%"
+    effective_komentar_topics = (
+        komentar_topics if komentar_topics is not None else get_registered_topics("komentar")
+    )
 
     return (
         _load_data_ops_html_template()
         .replace("__MESSAGE_HTML__", message_html)
         .replace("__ROWS_INSIDEN__", _insiden_rows(insiden))
         .replace("__ROWS_KOMENTAR__", _komentar_rows(komentar))
+        .replace("__KOMENTAR_PAGINATION_HTML__", _komentar_pagination_html(komentar_page, komentar_per_page, count_komentar))
         .replace("__COUNT_INSIDEN__", str(count_insiden))
         .replace("__COUNT_INSIDEN_BARU__", str(count_insiden_baru))
         .replace("__COUNT_KOMENTAR__", str(count_komentar))
         .replace("__PCT_NEGATIF__", html_escape(pct_negatif))
+        .replace("__OPTIONS_TOPIK_KOMENTAR__", _select_options(effective_komentar_topics))
         .replace("__OPTIONS_TOPIK__", _select_options(INSIDEN_TOPIK))
         .replace("__OPTIONS_STATUS__", _select_options(INSIDEN_STATUS))
         .replace("__OPTIONS_SENTIMEN__", _select_options(tuple(reversed(SENTIMEN_VALUES))))
@@ -2736,17 +2807,35 @@ def _render_data_ops_page(
 async def data_operasional_page(
     msg: Optional[str] = None,
     tab: str = "insiden",
+    page: int = 1,
 ):
     """Halaman data operasional: form tambah/edit + tabel daftar (baca via readonly)."""
     try:
         insiden = fetch_insiden()
-        komentar = fetch_komentar_terklasifikasi()
+        total_komentar, negatif_komentar = fetch_komentar_stats()
+        total_pages = max(1, (total_komentar + KOMENTAR_PAGE_SIZE - 1) // KOMENTAR_PAGE_SIZE)
+        safe_page = max(1, min(int(page), total_pages))
+        komentar = fetch_komentar_terklasifikasi(
+            limit=KOMENTAR_PAGE_SIZE,
+            offset=(safe_page - 1) * KOMENTAR_PAGE_SIZE,
+        )
+        komentar_topics = get_registered_topics("komentar")
     except Exception as e:
         logger.warning(f"Gagal membaca data operasional: {e}")
         raise HTTPException(status_code=503, detail="Database operasional tidak tersedia")
     clean_msg = msg.strip()[:200] if msg and msg.strip() else None
     return HTMLResponse(
-        content=_render_data_ops_page(clean_msg, insiden, komentar, active_tab=tab)
+        content=_render_data_ops_page(
+            clean_msg,
+            insiden,
+            komentar,
+            active_tab=tab,
+            komentar_total=total_komentar,
+            komentar_negatif=negatif_komentar,
+            komentar_page=safe_page,
+            komentar_per_page=KOMENTAR_PAGE_SIZE,
+            komentar_topics=komentar_topics,
+        )
     )
 
 
@@ -2785,11 +2874,14 @@ async def add_insiden(
                 ),
             )
         conn.commit()
+    total_komentar, negatif_komentar = fetch_komentar_stats()
     return HTMLResponse(
         content=_render_data_ops_page(
             f"Insiden '{topik}' berhasil ditambahkan.",
             fetch_insiden(),
             fetch_komentar_terklasifikasi(),
+            komentar_total=total_komentar,
+            komentar_negatif=negatif_komentar,
         )
     )
 
@@ -2805,7 +2897,8 @@ async def add_komentar(
     isi_singkat: str = Form(""),
 ):
     """Tambah komentar terklasifikasi lewat form (tulis via role writer)."""
-    if topik not in INSIDEN_TOPIK or sentimen not in SENTIMEN_VALUES:
+    registered_topics = get_registered_topics("komentar")
+    if topik not in registered_topics or sentimen not in SENTIMEN_VALUES:
         raise HTTPException(status_code=400, detail="Nilai topik/sentimen tidak valid")
     if not sumber.strip() or not platform.strip() or not _valid_date(tanggal):
         raise HTTPException(status_code=400, detail="Sumber dan platform wajib diisi, tanggal harus format YYYY-MM-DD")
@@ -2825,12 +2918,16 @@ async def add_komentar(
                 ),
             )
         conn.commit()
+    total_komentar, negatif_komentar = fetch_komentar_stats()
     return HTMLResponse(
         content=_render_data_ops_page(
             f"Komentar dari '{sumber.strip()}' berhasil ditambahkan.",
             fetch_insiden(),
             fetch_komentar_terklasifikasi(),
             active_tab="komentar",
+            komentar_total=total_komentar,
+            komentar_negatif=negatif_komentar,
+            komentar_topics=registered_topics,
         )
     )
 
@@ -2913,12 +3010,13 @@ async def update_komentar_endpoint(komentar_id: int, payload: KomentarUpdateRequ
     """Ubah baris komentar terklasifikasi berdasarkan id (role sonar_writer, parameterized)."""
     if komentar_id <= 0:
         raise HTTPException(status_code=400, detail="ID komentar harus bilangan bulat positif")
-    if payload.topik not in INSIDEN_TOPIK or payload.sentimen not in SENTIMEN_VALUES:
+    registered_topics = get_registered_topics("komentar")
+    if payload.topik not in registered_topics or payload.sentimen not in SENTIMEN_VALUES:
         raise HTTPException(
             status_code=400,
             detail=(
                 "Nilai topik/sentimen di luar whitelist. "
-                f"Topik: {', '.join(INSIDEN_TOPIK)}; "
+                f"Topik: {', '.join(registered_topics)}; "
                 f"Sentimen: {', '.join(SENTIMEN_VALUES)}."
             ),
         )
@@ -2974,6 +3072,98 @@ async def delete_komentar_endpoint(komentar_id: int):
         raise HTTPException(status_code=404, detail=f"Komentar #{komentar_id} tidak ditemukan")
     deleted["tanggal"] = str(deleted["tanggal"])
     return {"status": "deleted", "data": deleted}
+
+
+@app.post("/api/data-operasional/komentar/import", tags=["Data Operasional"])
+async def import_komentar_csv_endpoint(file: UploadFile = File(...)):
+    """Import komentar CSV secara idempotent ke PostgreSQL (role sonar_writer).
+
+    Hanya menerima file ``.csv`` (maks. 5 MB) dengan header wajib:
+    ``id,timestamp,platform,username,comment,sentiment,topic`` (``likes`` opsional, di-drop).
+    """
+    raw_filename = (file.filename or "").strip()
+    safe_filename = Path(raw_filename.replace("\\", "/")).name
+    if not safe_filename:
+        raise HTTPException(status_code=400, detail="Nama file tidak valid atau kosong.")
+
+    ext = Path(safe_filename).suffix.lower()
+    if ext != ".csv":
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Ekstensi file '{ext or '(tanpa ekstensi)'}' tidak didukung. "
+                "Hanya menerima file .csv."
+            ),
+        )
+
+    content = await file.read(CSV_IMPORT_MAX_BYTES + 1)
+    if len(content) == 0:
+        raise HTTPException(
+            status_code=400,
+            detail="File CSV kosong (0 byte) tidak dapat diproses.",
+        )
+    if len(content) > CSV_IMPORT_MAX_BYTES:
+        max_mb = CSV_IMPORT_MAX_BYTES / (1024 * 1024)
+        raise HTTPException(
+            status_code=400,
+            detail=f"Ukuran file melebihi batas maksimal {max_mb:.0f} MB.",
+        )
+
+    sumber = derive_sumber_from_filename(safe_filename)
+    lf_trace = _lf_trace(
+        "data_operasional_komentar_import",
+        safe_filename,
+        {"sumber": sumber, "size_bytes": len(content)},
+    )
+    lf_span = _lf_span(
+        lf_trace,
+        "komentar_csv_import",
+        {"basename": safe_filename, "sumber": sumber, "size_bytes": len(content)},
+    )
+
+    try:
+        csv_text = decode_csv_bytes(content)
+        result = import_komentar_csv_text(csv_text=csv_text, sumber=sumber)
+    except CsvImportValidationError as exc:
+        _lf_end(lf_span, output={"error": "validation_error"}, level="WARNING")
+        _lf_update(lf_trace, output={"status": "rejected"}, level="WARNING")
+        _lf_flush()
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        logger.warning(f"Import CSV komentar gagal: {type(exc).__name__}: {exc}")
+        _lf_end(lf_span, output={"error": type(exc).__name__}, level="ERROR")
+        _lf_update(lf_trace, output={"status": "error"}, level="ERROR")
+        _lf_flush()
+        raise HTTPException(
+            status_code=503,
+            detail="Gagal memproses import CSV ke database operasional.",
+        )
+
+    lf_summary = {
+        "inserted": result["inserted"],
+        "skipped": result["skipped"],
+        "skipped_duplicate": result["skipped_duplicate"],
+        "skipped_invalid": result["skipped_invalid"],
+        "skip_reasons": result["skip_reasons"],
+        "newly_registered_topics_count": len(result["newly_registered_topics"]),
+        "total_rows_after": result["total_rows_after"],
+    }
+    _lf_end(lf_span, output=lf_summary)
+    _lf_update(lf_trace, output=lf_summary)
+    _lf_flush()
+
+    return {
+        "status": "ok",
+        "sumber": result["sumber"],
+        "inserted": result["inserted"],
+        "skipped": result["skipped"],
+        "skipped_duplicate": result["skipped_duplicate"],
+        "skipped_invalid": result["skipped_invalid"],
+        "skip_reasons": result["skip_reasons"],
+        "newly_registered_topics": result["newly_registered_topics"],
+        "total_rows_after": result["total_rows_after"],
+        "dropped_columns": result["dropped_columns"],
+    }
 
 @lru_cache(maxsize=1)
 def _load_ui_html_template() -> str:

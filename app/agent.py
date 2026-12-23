@@ -44,9 +44,19 @@ from typing import Annotated, Any, Callable, TypedDict
 import httpx
 from langgraph.graph import END, StateGraph
 
-from app.tools.crud_tool import CRUD_TOOL_SCHEMA, prepare_crud_action
+from app.tools.crud_tool import (
+    CRUD_TOOL_SCHEMA,
+    build_crud_tool_schema,
+    prepare_crud_action,
+)
 from app.tools.rag_tool import RAG_TOOL_SCHEMA, cari_sop_insiden
-from app.tools.sql_tool import SQL_TOOL_SCHEMA, query_data_operasional
+from app.tools.sql_tool import (
+    ALLOWED_TOPIK,
+    SQL_TOOL_SCHEMA,
+    build_sql_tool_schema,
+    get_registered_topics,
+    query_data_operasional,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -60,19 +70,23 @@ class AgentProviderError(RuntimeError):
 
 
 def _env_max_tool_rounds() -> int:
-    """Baca AGENT_MAX_TOOL_ROUNDS dengan fallback aman."""
-    raw = os.environ.get("AGENT_MAX_TOOL_ROUNDS", "3")
+    """Baca MAX_TOOL_ROUNDS (atau AGENT_MAX_TOOL_ROUNDS) dengan fallback aman."""
+    raw = os.environ.get("MAX_TOOL_ROUNDS")
+    if raw is None or not str(raw).strip():
+        raw = os.environ.get("AGENT_MAX_TOOL_ROUNDS", "3")
     try:
         value = int(raw)
     except (TypeError, ValueError):
         logger.warning(
-            "AGENT_MAX_TOOL_ROUNDS=%r tidak valid; memakai default 3.", raw
+            "MAX_TOOL_ROUNDS/AGENT_MAX_TOOL_ROUNDS=%r tidak valid; memakai default 3.",
+            raw,
         )
         return 3
     return max(0, min(value, 10))
 
 
-DEFAULT_MAX_TOOL_ROUNDS = _env_max_tool_rounds()
+MAX_TOOL_ROUNDS = _env_max_tool_rounds()
+DEFAULT_MAX_TOOL_ROUNDS = MAX_TOOL_ROUNDS
 
 SYSTEM_PROMPT_AGENT = """Anda adalah S.O.N.A.R AI, asisten analis media sosial dan komunikasi publik profesional. Berikan jawaban yang jelas, solutif, analitis, dan ramah menggunakan bahasa Indonesia yang baik.
 
@@ -188,6 +202,7 @@ def build_agent(
     timeout: float = 120.0,
     max_tool_rounds: int | None = None,
     chat_client: Callable[..., dict] | None = None,
+    allowed_topics: tuple[str, ...] | list[str] | None = None,
 ):
     """Bangun graph agent dengan dependensi yang disuntikkan dari app.main.
 
@@ -200,7 +215,18 @@ def build_agent(
         if max_tool_rounds is None
         else max(0, min(int(max_tool_rounds), 10))
     )
-    tools_schema = [RAG_TOOL_SCHEMA, SQL_TOOL_SCHEMA, CRUD_TOOL_SCHEMA]
+    if allowed_topics is not None:
+        registered_topics = tuple(allowed_topics)
+    elif chat_client is None:
+        registered_topics = get_registered_topics()
+    else:
+        registered_topics = ALLOWED_TOPIK
+
+    tools_schema = [
+        RAG_TOOL_SCHEMA,
+        build_sql_tool_schema(registered_topics),
+        build_crud_tool_schema(registered_topics),
+    ]
 
     # --- Langfuse fail-open helpers (pola yang sama dengan app.main) ---
     def lf_generation(messages: list[dict]):
@@ -565,8 +591,19 @@ def build_agent(
                 "jawabannya; jangan mengarang."
             ),
         }
+        # Buang pesan assistant terakhir yang membawa tool_calls tak dieksekusi
+        # (pemicu batas MAX_TOOL_ROUNDS) agar riwayat tetap berakhir pada hasil
+        # tool/user; Gemini menolak request yang berakhir pada giliran model
+        # dengan HTTP 400.
+        base_messages = list(state["messages"])
+        while (
+            base_messages
+            and base_messages[-1].get("role") == "assistant"
+            and base_messages[-1].get("tool_calls")
+        ):
+            base_messages.pop()
         response_message = call_model_provider(
-            [*state["messages"], instruction], tools=None
+            [*base_messages, instruction], tools=None
         )
         # force_answer tidak boleh mengembalikan tool_calls ke state; graph
         # berhenti sesudah node ini apa pun isi respons model.
@@ -763,7 +800,9 @@ def build_agent(
                         {"arguments": arguments},
                     )
                     try:
-                        content = query_data_operasional(**arguments)
+                        content = query_data_operasional(
+                            allowed_topics=registered_topics, **arguments
+                        )
                         event = {
                             "name": "query_data_operasional",
                             "ok": True,
@@ -843,7 +882,9 @@ def build_agent(
                     )
                     try:
                         crud_res = prepare_crud_action(
-                            user_query=fallback_query, **arguments
+                            user_query=fallback_query,
+                            allowed_topics=registered_topics,
+                            **arguments,
                         )
                         if crud_res.get("ok") and crud_res.get("pending_action"):
                             pending_action_out = crud_res["pending_action"]

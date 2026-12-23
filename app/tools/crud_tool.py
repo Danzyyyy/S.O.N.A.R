@@ -16,6 +16,7 @@ Prinsip keamanan:
 
 from __future__ import annotations
 
+import copy
 import re
 import secrets
 import threading
@@ -33,6 +34,7 @@ from app.tools.sql_tool import (
     ALLOWED_SENTIMEN,
     ALLOWED_STATUS,
     ALLOWED_TOPIK,
+    get_registered_topics,
 )
 
 ALLOWED_CRUD_ACTIONS = (
@@ -161,6 +163,24 @@ CRUD_TOOL_SCHEMA = {
         },
     },
 }
+
+
+def build_crud_tool_schema(
+    allowed_topics: tuple[str, ...] | list[str] | None = None,
+) -> dict[str, Any]:
+    """Bangun salinan CRUD_TOOL_SCHEMA dengan enum topik data-driven terbaru."""
+    topics = (
+        tuple(allowed_topics)
+        if allowed_topics is not None
+        else get_registered_topics()
+    )
+    schema = copy.deepcopy(CRUD_TOOL_SCHEMA)
+    schema["function"]["parameters"]["properties"]["topik"]["enum"] = list(topics)
+    schema["function"]["parameters"]["properties"]["topik"]["description"] = (
+        "Topik insiden (hanya 5 topik insiden bawaan) atau komentar "
+        "(seluruh topik terdaftar). Wajib untuk tambah_*."
+    )
+    return schema
 
 
 class CrudActionError(RuntimeError):
@@ -416,6 +436,7 @@ def prepare_crud_action(
     isi_singkat: Any = None,
     store: PendingActionStore | None = None,
     ttl_seconds: int | None = None,
+    allowed_topics: tuple[str, ...] | list[str] | None = None,
 ) -> dict[str, Any]:
     """Validasi dan siapkan pending_action tanpa menulis ke database."""
     target_store = store or PENDING_ACTION_STORE
@@ -442,8 +463,27 @@ def prepare_crud_action(
     aksi_key = aksi.strip()
     tabel = _ACTION_TABLE[aksi_key]
 
-    # Validasi enum sebelum membuka koneksi DB
-    norm_topik, err = _normalize_enum(topik, _TOPIK_CANONICAL, "topik", ALLOWED_TOPIK)
+    # Validasi enum sebelum membuka koneksi DB.
+    # Topik insiden tetap tertutup (5 topik bawaan); komentar menerima seluruh topik terdaftar.
+    if tabel == "insiden":
+        effective_topics: tuple[str, ...] = ALLOWED_TOPIK
+        topik_map = _TOPIK_CANONICAL
+    else:
+        if allowed_topics is not None:
+            effective_topics = tuple(allowed_topics)
+        elif (
+            topik is None
+            or (
+                isinstance(topik, str)
+                and (not topik.strip() or topik.strip().lower() in _TOPIK_CANONICAL)
+            )
+        ):
+            effective_topics = ALLOWED_TOPIK
+        else:
+            effective_topics = get_registered_topics("komentar")
+        topik_map = {v.lower(): v for v in effective_topics}
+
+    norm_topik, err = _normalize_enum(topik, topik_map, "topik", effective_topics)
     if err:
         return {"ok": False, "error": "invalid_enum", "message": err}
 

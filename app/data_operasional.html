@@ -1103,6 +1103,95 @@
             display: none !important;
         }
 
+        /* IMPORT CSV KOMENTAR CARD */
+        .import-card {
+            padding: 16px 20px;
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+        }
+
+        .import-top {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 16px;
+            flex-wrap: wrap;
+        }
+
+        .import-info h2 {
+            font-size: 15px;
+            font-weight: 700;
+            color: var(--text-primary);
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            margin-bottom: 4px;
+        }
+
+        .import-helper {
+            font-size: 12px;
+            color: var(--text-secondary);
+            line-height: 1.5;
+        }
+
+        .import-helper code {
+            font-size: 11.5px;
+            padding: 1px 5px;
+            border-radius: 6px;
+            background: var(--surface-muted);
+            border: 1px solid var(--border-subtle);
+            color: var(--text-primary);
+        }
+
+        .import-controls {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            flex-wrap: wrap;
+        }
+
+        .import-file-input {
+            background: var(--surface-inner);
+            border: 1px solid var(--border);
+            border-radius: var(--radius-control);
+            color: var(--text-primary);
+            font-size: 12.5px;
+            padding: 7px 10px;
+            max-width: 280px;
+            cursor: pointer;
+        }
+
+        .import-file-input:focus {
+            outline: none;
+            border-color: var(--accent-border);
+            box-shadow: 0 0 0 3px var(--accent-soft);
+        }
+
+        .btn:disabled {
+            opacity: 0.6;
+            cursor: not-allowed;
+        }
+
+        .import-result {
+            padding: 10px 14px;
+            border-radius: var(--radius-control);
+            font-size: 12.5px;
+            line-height: 1.55;
+        }
+
+        .import-result.success {
+            background: var(--toast-success-bg);
+            border: 1px solid var(--toast-success-border);
+            color: var(--toast-success-text);
+        }
+
+        .import-result.error {
+            background: var(--danger-soft);
+            border: 1px solid rgba(229, 72, 77, 0.35);
+            color: var(--danger);
+        }
+
         /* ==========================================================
            RESPONSIVE BREAKPOINTS (SESUAI WIREFRAME)
            ========================================================== */
@@ -1293,6 +1382,37 @@
                 </div>
             </section>
 
+            <!-- IMPORT CSV KOMENTAR -->
+            <section class="card import-card" id="import-csv-section" aria-label="Import CSV Komentar">
+                <div class="import-top">
+                    <div class="import-info">
+                        <h2>
+                            <i data-lucide="upload" style="width:16px; height:16px; color:var(--accent);"></i>
+                            <span>Import CSV komentar</span>
+                        </h2>
+                        <p class="import-helper">
+                            Format kolom wajib: <code>id,timestamp,platform,username,comment,sentiment,topic</code>
+                            (opsional: <code>likes</code>, di-drop otomatis). Hanya file <code>.csv</code> maks. 5 MB, idempotent per file.
+                        </p>
+                    </div>
+                    <form id="form-import-csv" class="import-controls" onsubmit="handleCsvImport(event)">
+                        <input
+                            type="file"
+                            id="csv-import-file"
+                            name="file"
+                            accept=".csv,text/csv"
+                            class="import-file-input"
+                            aria-label="Pilih file CSV komentar"
+                        >
+                        <button type="submit" class="btn primary" id="btn-import-csv">
+                            <i data-lucide="file-up" style="width:15px; height:15px;"></i>
+                            <span id="btn-import-csv-label">Import CSV</span>
+                        </button>
+                    </form>
+                </div>
+                <div id="csv-import-result" class="import-result hidden" role="status" aria-live="polite"></div>
+            </section>
+
             <!-- 5 + 6 CONTENT GRID -->
             <div class="content-grid">
                 <!-- 5. TABEL DENGAN TAB + TOOLBAR FILTER CLIENT-SIDE -->
@@ -1369,6 +1489,9 @@
                                 __ROWS_KOMENTAR__
                             </tbody>
                         </table>
+                        <div id="komentar-pagination">
+                            __KOMENTAR_PAGINATION_HTML__
+                        </div>
                     </div>
 
                     <div class="tbl-foot">
@@ -1468,7 +1591,7 @@
                         <div class="field">
                             <label for="komentar-topik">Topik</label>
                             <select id="komentar-topik" name="topik" required>
-                                __OPTIONS_TOPIK__
+                                __OPTIONS_TOPIK_KOMENTAR__
                             </select>
                         </div>
                         <div class="field">
@@ -1865,6 +1988,116 @@
         document.getElementById('filter-search').addEventListener('input', applyFilters);
         document.getElementById('filter-status').addEventListener('change', applyFilters);
         document.getElementById('filter-sentimen').addEventListener('change', applyFilters);
+
+        // ================= IMPORT CSV KOMENTAR =================
+        function showCsvImportResult(kind, text) {
+            const box = document.getElementById('csv-import-result');
+            if (!box) return;
+            box.classList.remove('hidden', 'success', 'error');
+            box.classList.add(kind === 'error' ? 'error' : 'success');
+            box.textContent = text;
+        }
+
+        async function refreshKomentarFromServer() {
+            try {
+                const res = await fetch('/data-operasional?tab=komentar&page=1', {
+                    headers: { 'X-Requested-With': 'fetch' }
+                });
+                if (!res.ok) return;
+                const html = await res.text();
+                const doc = new DOMParser().parseFromString(html, 'text/html');
+
+                const newTbody = doc.getElementById('tbody-komentar');
+                const curTbody = document.getElementById('tbody-komentar');
+                if (newTbody && curTbody) curTbody.innerHTML = newTbody.innerHTML;
+
+                const newPag = doc.getElementById('komentar-pagination');
+                const curPag = document.getElementById('komentar-pagination');
+                if (newPag && curPag) curPag.innerHTML = newPag.innerHTML;
+
+                const newTotal = doc.getElementById('stat-total-komentar');
+                const curTotal = document.getElementById('stat-total-komentar');
+                if (newTotal && curTotal) curTotal.textContent = newTotal.textContent;
+
+                const newPct = doc.getElementById('stat-pct-negatif');
+                const curPct = document.getElementById('stat-pct-negatif');
+                if (newPct && curPct) curPct.textContent = newPct.textContent;
+
+                const newBadge = doc.querySelector('#tab-tbl-komentar .tab-badge');
+                const curBadge = document.querySelector('#tab-tbl-komentar .tab-badge');
+                if (newBadge && curBadge) curBadge.textContent = newBadge.textContent;
+
+                const newSelect = doc.getElementById('komentar-topik');
+                const curSelect = document.getElementById('komentar-topik');
+                if (newSelect && curSelect) {
+                    const prevVal = curSelect.value;
+                    curSelect.innerHTML = newSelect.innerHTML;
+                    if (prevVal && Array.from(curSelect.options).some(o => o.value === prevVal)) {
+                        curSelect.value = prevVal;
+                    }
+                }
+
+                applyFilters();
+                refreshIcons();
+            } catch (err) {
+                // Fail-open: hasil import tetap ditampilkan walau refresh parsial gagal.
+            }
+        }
+
+        async function handleCsvImport(event) {
+            event.preventDefault();
+            const fileInput = document.getElementById('csv-import-file');
+            const btn = document.getElementById('btn-import-csv');
+            const label = document.getElementById('btn-import-csv-label');
+
+            if (!fileInput || !fileInput.files || fileInput.files.length === 0) {
+                showCsvImportResult('error', 'Pilih file .csv terlebih dahulu sebelum menekan Import CSV.');
+                return;
+            }
+
+            const file = fileInput.files[0];
+            if (!file.name.toLowerCase().endsWith('.csv')) {
+                showCsvImportResult('error', 'Hanya file berekstensi .csv yang didukung.');
+                return;
+            }
+
+            const formData = new FormData();
+            formData.append('file', file);
+
+            btn.disabled = true;
+            if (label) label.textContent = 'Mengimpor...';
+
+            try {
+                const res = await fetch('/api/data-operasional/komentar/import', {
+                    method: 'POST',
+                    body: formData
+                });
+                const body = await res.json().catch(() => ({}));
+                if (!res.ok) {
+                    showCsvImportResult('error', body.detail || `Gagal mengimpor CSV (HTTP ${res.status}).`);
+                    return;
+                }
+
+                const reasons = body.skip_reasons && Object.keys(body.skip_reasons).length > 0
+                    ? Object.entries(body.skip_reasons).map(([k, v]) => `${k}: ${v}`).join(', ')
+                    : 'tidak ada';
+                const newTopics = Array.isArray(body.newly_registered_topics) && body.newly_registered_topics.length > 0
+                    ? body.newly_registered_topics.join(', ')
+                    : 'tidak ada';
+                const summary =
+                    `Import selesai (${body.sumber}) — ` +
+                    `Masuk: ${body.inserted}, Dilewati: ${body.skipped} (${reasons}), ` +
+                    `Topik baru: ${newTopics}, Total komentar: ${body.total_rows_after}.`;
+                showCsvImportResult('success', summary);
+                fileInput.value = '';
+                await refreshKomentarFromServer();
+            } catch (err) {
+                showCsvImportResult('error', 'Gagal menghubungi server saat mengimpor CSV.');
+            } finally {
+                btn.disabled = false;
+                if (label) label.textContent = 'Import CSV';
+            }
+        }
 
         // ================= HEALTH CHECK (/health) =================
         async function loadSystemStatus() {
