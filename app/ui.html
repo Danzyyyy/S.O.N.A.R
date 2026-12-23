@@ -5856,6 +5856,44 @@
             }
         }
 
+        async function pollUploadJobStatus(jobId, filename) {
+            const maxAttempts = 120; // ~3 menit
+            for (let attempt = 0; attempt < maxAttempts; attempt++) {
+                await new Promise(resolve => setTimeout(resolve, 1500));
+                try {
+                    const res = await fetch('/api/upload/status/' + encodeURIComponent(jobId));
+                    const job = await res.json().catch(() => ({}));
+                    if (!res.ok) {
+                        showKbStatus('error', `Gagal memeriksa status job ${jobId}: ${job.detail || ('Server status ' + res.status)}`);
+                        return;
+                    }
+                    if (job.status === 'finished') {
+                        const r = job.result || {};
+                        let msg = `${filename} selesai diindeks ke ${r.index_name || 'knowledge-base'}: ${r.chunks_ingested ?? 0} chunk terindeks.`;
+                        if (r.failed_rows && r.failed_rows.length > 0) {
+                            msg += ` ${r.failed_rows.length} baris gagal diproses.`;
+                            showKbStatus('warning', msg);
+                        } else {
+                            showKbStatus('success', msg);
+                        }
+                        showToast(`${filename} selesai diindeks`);
+                        loadDocuments();
+                        return;
+                    }
+                    if (job.status === 'failed') {
+                        showKbStatus('error', `Ingest ${filename} gagal (job ${jobId}): ${job.error || 'Terjadi kesalahan pada worker.'}`);
+                        showToast(`Ingest ${filename} gagal`);
+                        return;
+                    }
+                    showKbStatus('loading', `Memproses ${filename} di background (status: ${job.status}, job ${jobId.slice(0, 8)}...)`);
+                } catch (err) {
+                    showKbStatus('error', 'Gagal memantau status job: ' + err.message);
+                    return;
+                }
+            }
+            showKbStatus('warning', `Job ${jobId} masih berjalan di background. Muat ulang daftar dokumen beberapa saat lagi.`);
+        }
+
         async function uploadKbFile(file) {
             if (!file) return;
             const meta = document.getElementById('kb-file-meta');
@@ -5863,7 +5901,7 @@
                 meta.textContent = `${file.name} (${formatFileSize(file.size)})`;
                 meta.hidden = false;
             }
-            showKbStatus('loading', `Mengunggah dan mengindeks ${file.name}... proses embedding bisa makan waktu, tunggu sebentar.`);
+            showKbStatus('loading', `Mengunggah ${file.name} ke antrian background...`);
             showToast(`Mengunggah ${file.name}...`);
             const form = new FormData();
             form.append('file', file);
@@ -5871,15 +5909,21 @@
                 const res = await fetch('/api/upload', { method: 'POST', body: form });
                 const data = await res.json().catch(() => ({}));
                 if (!res.ok) throw new Error(data.detail || ('Server status ' + res.status));
-                let msg = `${data.filename} masuk index ${data.index_name}: ${data.chunks_ingested} chunk terindeks (total index ${data.index_count_before} → ${data.index_count_after}).`;
-                if (data.failed_rows && data.failed_rows.length > 0) {
-                    msg += ` ${data.failed_rows.length} baris CSV gagal diproses, periksa format tanggalnya (YYYY-MM-DD).`;
-                    showKbStatus('warning', msg);
+                if (data.status === 'queued' && data.job_id) {
+                    showKbStatus('loading', data.message || `${data.filename} masuk antrian background (job ${data.job_id}). Memantau proses...`);
+                    showToast(`${data.filename} masuk antrian`);
+                    pollUploadJobStatus(data.job_id, data.filename);
                 } else {
-                    showKbStatus('success', msg);
+                    let msg = `${data.filename} masuk index ${data.index_name}: ${data.chunks_ingested} chunk terindeks (total index ${data.index_count_before} → ${data.index_count_after}).`;
+                    if (data.failed_rows && data.failed_rows.length > 0) {
+                        msg += ` ${data.failed_rows.length} baris CSV gagal diproses, periksa format tanggalnya (YYYY-MM-DD).`;
+                        showKbStatus('warning', msg);
+                    } else {
+                        showKbStatus('success', msg);
+                    }
+                    showToast(`${data.filename} berhasil diindeks`);
+                    loadDocuments();
                 }
-                showToast(`${data.filename} berhasil diindeks`);
-                loadDocuments();
             } catch (err) {
                 showKbStatus('error', 'Upload gagal: ' + err.message);
                 showToast('Upload gagal: ' + err.message);

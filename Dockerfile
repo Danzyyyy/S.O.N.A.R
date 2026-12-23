@@ -20,6 +20,9 @@ RUN python -m pip install --no-cache-dir --upgrade pip==26.3.1 \
 # (torch/sentence-transformers) tetap kena cache saat rebuild.
 RUN pip install --no-cache-dir --timeout 120 --retries 10 itsdangerous==2.2.0
 
+# Modul 28: redis + rq di layer terpisah agar layer requirements.txt tetap kena cache.
+RUN pip install --no-cache-dir --timeout 120 --retries 10 redis==5.0.8 rq==1.16.2
+
 COPY . .
 
 EXPOSE 8000

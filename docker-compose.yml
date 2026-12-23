@@ -75,6 +75,25 @@ services:
       timeout: 5s
       retries: 10
 
+  # Modul 28 — satu instance Redis untuk tiga pola: answer cache, job queue RQ,
+  # dan rate limiting. Dibatasi maxmemory 256mb + container limit 320M agar aman
+  # di laptop 16 GB.
+  redis:
+    image: redis:7-alpine
+    container_name: sonar_redis
+    ports:
+      - "6379:6379"
+    command: redis-server --maxmemory 256mb --maxmemory-policy allkeys-lru
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          memory: 320M
+
   api:
     build: .
     container_name: fastapi_app
@@ -113,6 +132,13 @@ services:
       # dan SESSION_SECRET penandatangan cookie sesi. Diambil dari D:\PDS\.env.
       - POSTGRES_APP_DSN=${POSTGRES_APP_DSN:-}
       - SESSION_SECRET=${SESSION_SECRET:-}
+      # Modul 28: Redis (cache jawaban, job queue RQ, rate limiting).
+      - REDIS_URL=redis://redis:6379/0
+      - CACHE_TTL_SECONDS=${CACHE_TTL_SECONDS:-3600}
+      - RATE_LIMIT_MAX=${RATE_LIMIT_MAX:-20}
+      - RATE_LIMIT_WINDOW=${RATE_LIMIT_WINDOW:-60}
+      - RATE_LIMIT_UPLOAD_MAX=${RATE_LIMIT_UPLOAD_MAX:-5}
+      - RATE_LIMIT_DATA_OPS_MAX=${RATE_LIMIT_DATA_OPS_MAX:-15}
     depends_on:
       ollama:
         condition: service_started
@@ -122,8 +148,39 @@ services:
         condition: service_started
       postgres:
         condition: service_healthy
+      redis:
+        condition: service_healthy
     # Sengaja TIDAK depends_on langfuse: observability tidak boleh
     # menghalangi api naik. Tracing fail-open di app/main.py.
+
+  # Modul 28 — RQ worker untuk ingest dokumen asinkron (image sama dengan api,
+  # command berbeda, tanpa memuat reranker).
+  worker:
+    build: .
+    container_name: sonar_worker
+    command: rq worker ingest --url redis://redis:6379/0
+    volumes:
+      - .:/app
+      - ./knowledge-base:/app/knowledge-base
+    environment:
+      - OLLAMA_BASE_URL=http://ollama:11434
+      - EMBED_MODEL=nomic-embed-text
+      - KNOWLEDGE_BASE_PATH=/app/knowledge-base
+      - UPLOAD_CSV_DIR=data/uploads
+      - OPENSEARCH_BASE_URL=http://opensearch:9200
+      - REDIS_URL=redis://redis:6379/0
+      - RERANK_ENABLED=false
+    depends_on:
+      redis:
+        condition: service_healthy
+      opensearch:
+        condition: service_started
+      ollama:
+        condition: service_started
+    deploy:
+      resources:
+        limits:
+          memory: 512M
 
   # Modul 21 — Langfuse v2 self-hosted (bukan v3/v4 yang butuh
   # ClickHouse + Redis + S3, terlalu berat untuk laptop 16 GB).

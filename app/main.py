@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import List, Literal, Optional
 
 import httpx
+import redis as redis_lib
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse
@@ -24,6 +25,22 @@ from psycopg.rows import dict_row
 
 from app.db import get_connection, get_write_connection
 from app.audit import log_audit, summarize_tool_event_for_audit
+from app.cache import (
+    check_redis_health,
+    get_cached_answer,
+    invalidate_answer_cache,
+    set_cached_answer,
+)
+from app.queue import (
+    enqueue_csv_ingest,
+    enqueue_sop_ingest,
+    get_ingest_job_status,
+)
+from app.rate_limit import (
+    RATE_LIMIT_DATA_OPS_MAX,
+    RATE_LIMIT_UPLOAD_MAX,
+    check_rate_limit,
+)
 from app.auth import (
     can_view_data_ops,
     can_write_data_ops,
@@ -565,6 +582,8 @@ class ChatResponse(BaseModel):
     response: str
     model: str
     done: bool = True
+    cache_hit: bool = False
+    tool_used: str = "none"
 
 
 class AgentChatRequest(BaseModel):
@@ -592,6 +611,8 @@ class AgentChatResponse(BaseModel):
     deterministic_refusal: bool = False
     tool_events: List[dict] = Field(default_factory=list)
     pending_action: Optional[dict] = None
+    cache_hit: bool = False
+    tool_used: str = "none"
 
 
 class AgentActionTokenRequest(BaseModel):
@@ -623,12 +644,14 @@ class UploadResponse(BaseModel):
     saved_path: str
     file_type: str
     index_name: str
-    documents_ingested: int
-    chunks_ingested: int
-    index_count_before: int
-    index_count_after: int
+    documents_ingested: int = 0
+    chunks_ingested: int = 0
+    index_count_before: int = 0
+    index_count_after: int = 0
     doc_id_prefix: Optional[str] = None
     failed_rows: List[dict] = Field(default_factory=list)
+    job_id: Optional[str] = None
+    message: Optional[str] = None
 
 
 def _truncate(text: str, max_chars: int = SNIPPET_MAX_CHARS) -> str:
@@ -1491,6 +1514,8 @@ async def health_check():
         "langfuse_enabled": LANGFUSE_ENABLED,
         "langfuse_configured": langfuse_client is not None,
         "langfuse_host": LANGFUSE_HOST,
+        # Modul 28: status koneksi Redis (fail-open untuk chat).
+        "redis_status": check_redis_health(),
     }
 
 
@@ -1546,7 +1571,8 @@ async def search_endpoint(
 @app.post("/api/chat", response_model=ChatResponse, tags=["Chat"])
 async def chat_endpoint(http_request: Request, payload: ChatRequest):
     """Mengirim pesan chat ke Ollama dengan RAG kontekstual dari OpenSearch."""
-    _require_authenticated_api(http_request)
+    user = _require_authenticated_api(http_request)
+    check_rate_limit(http_request, "chat", user_id=user["user_id"])
     # INVARIANT CHECK: messages kosong harus HTTP 400
     if not payload.message and not payload.messages:
         raise HTTPException(status_code=400, detail="messages kosong")
@@ -1570,6 +1596,61 @@ async def chat_endpoint(http_request: Request, payload: ChatRequest):
     # awal supaya metadata trace akurat, termasuk untuk penolakan
     # deterministik yang tidak pernah sampai ke provider.
     _provider, _model_id = _resolve_provider(selected_model)
+    cacheable = bool(
+        user_query.strip()
+        and not payload.history
+        and (not payload.messages or len(payload.messages) <= 1)
+    )
+    if cacheable:
+        cached = get_cached_answer(
+            user_query,
+            user["role"],
+            mode="chat",
+            model=_model_id,
+            use_rag=payload.use_rag,
+            search_method=payload.search_method,
+            use_reranking=payload.use_reranking,
+            normalize_query=payload.normalize_query,
+        )
+        if cached is not None:
+            det_cached = bool(cached.get("deterministic_refusal"))
+            _trace = _lf_trace("sonar_chat", user_query, {
+                "use_rag": payload.use_rag,
+                "provider": _provider,
+                "model": _model_id,
+                "search_method": payload.search_method,
+                "use_reranking": payload.use_reranking,
+                "normalize_query": payload.normalize_query,
+                "endpoint": "/api/chat",
+                "cache_hit": True,
+            })
+            _lf_update(_trace, output={
+                "reply": cached["response"],
+                "cache_hit": True,
+                "tool_used": "cache",
+                "deterministic_refusal": det_cached,
+                "generation_called": False,
+            })
+            _lf_flush()
+            log_audit(
+                user_id=user["user_id"],
+                role=user["role"],
+                pertanyaan=user_query,
+                tool_dipanggil="cache",
+                akses_diizinkan=True,
+                ringkasan_data_diakses=(
+                    f"cache hit (/api/chat, model={_model_id}, "
+                    f"use_rag={payload.use_rag}, deterministic_refusal={det_cached})"
+                ),
+            )
+            return ChatResponse(
+                response=cached["response"],
+                model=selected_model,
+                done=True,
+                cache_hit=True,
+                tool_used="cache",
+            )
+
     _trace = _lf_trace("sonar_chat", user_query, {
         "use_rag": payload.use_rag,
         "provider": _provider,
@@ -1578,6 +1659,7 @@ async def chat_endpoint(http_request: Request, payload: ChatRequest):
         "use_reranking": payload.use_reranking,
         "normalize_query": payload.normalize_query,
         "endpoint": "/api/chat",
+        "cache_hit": False,
     })
     # Toggle RAG + konteks ketat (catatan dosen 15 Des 2026): tidak ada
     # router/DIRECT_CHAT lagi. use_rag=True selalu retrieval + grounding
@@ -1587,16 +1669,33 @@ async def chat_endpoint(http_request: Request, payload: ChatRequest):
         payload, user_query, trace=_trace
     )
     if _deterministic is not None:
+        if cacheable:
+            set_cached_answer(
+                user_query,
+                user["role"],
+                {"response": _deterministic, "deterministic_refusal": True},
+                mode="chat",
+                model=_model_id,
+                use_rag=payload.use_rag,
+                search_method=payload.search_method,
+                use_reranking=payload.use_reranking,
+                normalize_query=payload.normalize_query,
+            )
         # Trace tercatat TANPA generation: bukti gerbang menghentikan
         # pertanyaan sebelum model dipanggil.
         _lf_update(_trace, output={
             "reply": _deterministic,
             "deterministic_refusal": True,
             "generation_called": False,
+            "cache_hit": False,
         })
         _lf_flush()
         return ChatResponse(
-            response=_deterministic, model=selected_model, done=True
+            response=_deterministic,
+            model=selected_model,
+            done=True,
+            cache_hit=False,
+            tool_used="refusal",
         )
 
     # Tambahkan system prompt
@@ -1656,9 +1755,28 @@ async def chat_endpoint(http_request: Request, payload: ChatRequest):
         "deterministic_refusal": False,
         "generation_called": True,
         "refusal_guard_applied": _refusal_guard,
+        "cache_hit": False,
     })
     _lf_flush()
-    return ChatResponse(response=reply, model=selected_model, done=True)
+    if cacheable and reply:
+        set_cached_answer(
+            user_query,
+            user["role"],
+            {"response": reply, "deterministic_refusal": _refusal_guard},
+            mode="chat",
+            model=_model_id,
+            use_rag=payload.use_rag,
+            search_method=payload.search_method,
+            use_reranking=payload.use_reranking,
+            normalize_query=payload.normalize_query,
+        )
+    return ChatResponse(
+        response=reply,
+        model=selected_model,
+        done=True,
+        cache_hit=False,
+        tool_used="rag" if payload.use_rag else "direct",
+    )
 
 
 @app.post("/api/agent/chat", response_model=AgentChatResponse, tags=["Agent"])
@@ -1690,6 +1808,7 @@ def agent_chat_endpoint(http_request: Request, payload: AgentChatRequest):
         audit_tool="endpoint:/api/agent/chat",
         audit_question=raw_query_for_audit or "(tanpa pesan)",
     )
+    check_rate_limit(http_request, "chat", user_id=user["user_id"])
 
     if not payload.message and not payload.messages:
         raise HTTPException(status_code=400, detail="messages kosong")
@@ -1704,6 +1823,69 @@ def agent_chat_endpoint(http_request: Request, payload: AgentChatRequest):
             if item.role == "user" and item.content:
                 user_query = item.content
                 break
+
+    cacheable = bool(
+        user_query.strip()
+        and not payload.history
+        and (not payload.messages or len(payload.messages) <= 1)
+    )
+    if cacheable:
+        cached = get_cached_answer(
+            user_query,
+            user["role"],
+            mode="agent",
+            model=model_id,
+            use_rag=True,
+            search_method="hybrid",
+            use_reranking=True,
+            normalize_query=True,
+        )
+        if cached is not None:
+            det_cached = bool(cached.get("deterministic_refusal"))
+            trace = _lf_trace("sonar_agent", user_query, {
+                "provider": provider,
+                "model": model_id,
+                "endpoint": "/api/agent/chat",
+                "module": 28,
+                "cache_hit": True,
+            })
+            _lf_update(trace, output={
+                "reply": cached["response"],
+                "cache_hit": True,
+                "tool_used": "cache",
+                "called_tools": [],
+                "tool_rounds": 0,
+                "force_answer_used": False,
+                "deterministic_refusal": det_cached,
+                "generation_called": False,
+                "pending_action": None,
+            })
+            _lf_flush()
+            log_audit(
+                user_id=user["user_id"],
+                role=user["role"],
+                pertanyaan=user_query,
+                tool_dipanggil="cache",
+                akses_diizinkan=True,
+                ringkasan_data_diakses=(
+                    f"cache hit (/api/agent/chat, model={model_id}, "
+                    f"deterministic_refusal={det_cached})"
+                ),
+            )
+            return AgentChatResponse(
+                response=cached["response"],
+                model=model_id,
+                provider=provider,
+                done=True,
+                called_tools=[],
+                tool_rounds=0,
+                force_answer_used=False,
+                deterministic_refusal=det_cached,
+                tool_events=[],
+                pending_action=None,
+                cache_hit=True,
+                tool_used="cache",
+            )
 
     messages = [{"role": "system", "content": SYSTEM_PROMPT_AGENT}]
     if payload.history:
@@ -1860,17 +2042,42 @@ def agent_chat_endpoint(http_request: Request, payload: AgentChatRequest):
             ),
         )
 
+    called_tools_list = final_state.get("called_tools") or []
+    # Jangan pernah cache usulan/percobaan CRUD atau jawaban gagal.
+    is_crud_related = bool(
+        pending_action is not None
+        or "kelola_data_operasional" in called_tools_list
+        or any(ev.get("name") == "kelola_data_operasional" for ev in tool_events)
+    )
+    if cacheable and done and not is_crud_related:
+        set_cached_answer(
+            user_query,
+            user["role"],
+            {
+                "response": reply,
+                "deterministic_refusal": deterministic,
+            },
+            mode="agent",
+            model=model_id,
+            use_rag=True,
+            search_method="hybrid",
+            use_reranking=True,
+            normalize_query=True,
+        )
+
     return AgentChatResponse(
         response=reply,
         model=model_id,
         provider=provider,
         done=done,
-        called_tools=final_state.get("called_tools") or [],
+        called_tools=called_tools_list,
         tool_rounds=int(final_state.get("tool_rounds") or 0),
         force_answer_used=bool(final_state.get("force_answer_used")),
         deterministic_refusal=deterministic,
         tool_events=tool_events,
         pending_action=pending_action,
+        cache_hit=False,
+        tool_used=",".join(called_tools_list) if called_tools_list else "none",
     )
 
 
@@ -1951,6 +2158,7 @@ def confirm_agent_action_endpoint(
         },
     )
     _lf_flush()
+    invalidate_answer_cache()
     return result
 
 
@@ -2038,7 +2246,8 @@ def cancel_agent_action_endpoint(
 @app.post("/chat/stream", tags=["Chat"])
 async def chat_stream_endpoint(http_request: Request, payload: ChatRequest):
     """Streaming respons chat dari Ollama secara real-time via Server-Sent Events (SSE)."""
-    _require_authenticated_api(http_request)
+    user = _require_authenticated_api(http_request)
+    check_rate_limit(http_request, "chat", user_id=user["user_id"])
     # INVARIANT CHECK: messages kosong harus HTTP 400
     if not payload.message and not payload.messages:
         raise HTTPException(status_code=400, detail="messages kosong")
@@ -2063,6 +2272,64 @@ async def chat_stream_endpoint(http_request: Request, payload: ChatRequest):
     # generator sesudah token terakhir (pola modul), bukan di badan
     # endpoint yang sudah return duluan.
     _provider, _model_id = _resolve_provider(selected_model)
+    cacheable = bool(
+        user_query.strip()
+        and not payload.history
+        and (not payload.messages or len(payload.messages) <= 1)
+    )
+    if cacheable:
+        cached = get_cached_answer(
+            user_query,
+            user["role"],
+            mode="chat",
+            model=_model_id,
+            use_rag=payload.use_rag,
+            search_method=payload.search_method,
+            use_reranking=payload.use_reranking,
+            normalize_query=payload.normalize_query,
+        )
+        if cached is not None:
+            det_cached = bool(cached.get("deterministic_refusal"))
+            _trace = _lf_trace("sonar_chat_stream", user_query, {
+                "use_rag": payload.use_rag,
+                "provider": _provider,
+                "model": _model_id,
+                "search_method": payload.search_method,
+                "use_reranking": payload.use_reranking,
+                "normalize_query": payload.normalize_query,
+                "endpoint": "/api/chat/stream",
+                "cache_hit": True,
+            })
+
+            async def cached_stream_generator():
+                try:
+                    yield f"data: {json.dumps({'content': cached['response'], 'cache_hit': True})}\n\n"
+                    yield f"data: {json.dumps({'done': True, 'cache_hit': True})}\n\n"
+                finally:
+                    _lf_update(_trace, output={
+                        "reply": cached["response"],
+                        "cache_hit": True,
+                        "tool_used": "cache",
+                        "deterministic_refusal": det_cached,
+                        "generation_called": False,
+                    })
+                    _lf_flush()
+                    log_audit(
+                        user_id=user["user_id"],
+                        role=user["role"],
+                        pertanyaan=user_query,
+                        tool_dipanggil="cache",
+                        akses_diizinkan=True,
+                        ringkasan_data_diakses=(
+                            f"cache hit (/api/chat/stream, model={_model_id}, "
+                            f"use_rag={payload.use_rag}, deterministic_refusal={det_cached})"
+                        ),
+                    )
+
+            return StreamingResponse(
+                cached_stream_generator(), media_type="text/event-stream"
+            )
+
     _trace = _lf_trace("sonar_chat_stream", user_query, {
         "use_rag": payload.use_rag,
         "provider": _provider,
@@ -2071,6 +2338,7 @@ async def chat_stream_endpoint(http_request: Request, payload: ChatRequest):
         "use_reranking": payload.use_reranking,
         "normalize_query": payload.normalize_query,
         "endpoint": "/api/chat/stream",
+        "cache_hit": False,
     })
     # Toggle RAG + konteks ketat (catatan dosen 15 Des 2026): tidak ada
     # router/DIRECT_CHAT lagi. use_rag=True selalu retrieval + grounding
@@ -2081,6 +2349,18 @@ async def chat_stream_endpoint(http_request: Request, payload: ChatRequest):
         payload, user_query, trace=_trace
     )
     if _deterministic is not None:
+        if cacheable:
+            set_cached_answer(
+                user_query,
+                user["role"],
+                {"response": _deterministic, "deterministic_refusal": True},
+                mode="chat",
+                model=_model_id,
+                use_rag=payload.use_rag,
+                search_method=payload.search_method,
+                use_reranking=payload.use_reranking,
+                normalize_query=payload.normalize_query,
+            )
         async def deterministic_generator():
             try:
                 yield f"data: {json.dumps({'content': _deterministic})}\n\n"
@@ -2092,6 +2372,7 @@ async def chat_stream_endpoint(http_request: Request, payload: ChatRequest):
                     "reply": _deterministic,
                     "deterministic_refusal": True,
                     "generation_called": False,
+                    "cache_hit": False,
                 })
                 _lf_flush()
 
@@ -2207,7 +2488,23 @@ async def chat_stream_endpoint(http_request: Request, payload: ChatRequest):
                     "deterministic_refusal": False,
                     "generation_called": True,
                     "refusal_guard_applied": refusal_guard_applied,
+                    "cache_hit": False,
                 })
+                if cacheable and _reply_out:
+                    set_cached_answer(
+                        user_query,
+                        user["role"],
+                        {
+                            "response": _reply_out,
+                            "deterministic_refusal": refusal_guard_applied,
+                        },
+                        mode="chat",
+                        model=_model_id,
+                        use_rag=payload.use_rag,
+                        search_method=payload.search_method,
+                        use_reranking=payload.use_reranking,
+                        normalize_query=payload.normalize_query,
+                    )
             _lf_flush()
 
     return StreamingResponse(event_generator(), media_type="text/event-stream")
@@ -2223,9 +2520,16 @@ def _slugify_filename(filename: str) -> str:
 async def upload_file(http_request: Request, file: UploadFile = File(...)):
     """
     Upload satu file SOP (.md, .pdf, .txt) atau dataset komentar (.csv)
-    dan langsung memasukkannya ke pipeline ingest OpenSearch.
+    dan masukkan ke antrian background Redis (RQ) agar tidak memblokir user.
+    Hanya role ``supervisor_insiden`` yang diizinkan (RBAC Modul 27).
     """
-    _require_authenticated_api(http_request)
+    user = _require_data_ops_writer(http_request, "upload:document")
+    check_rate_limit(
+        http_request,
+        "upload",
+        user_id=user["user_id"],
+        max_requests=RATE_LIMIT_UPLOAD_MAX,
+    )
     raw_filename = (file.filename or "").strip()
     safe_filename = os.path.basename(raw_filename)
     if not safe_filename:
@@ -2256,43 +2560,55 @@ async def upload_file(http_request: Request, file: UploadFile = File(...)):
     if ext in ALLOWED_SOP_EXTENSIONS:
         os.makedirs(KNOWLEDGE_BASE_PATH, exist_ok=True)
         saved_path = os.path.join(KNOWLEDGE_BASE_PATH, safe_filename)
+        existed_before = os.path.exists(saved_path)
         with open(saved_path, "wb") as out_f:
             out_f.write(content)
 
-        vs = VectorStore(base_url=OPENSEARCH_BASE_URL, index_name=OPENSEARCH_INDEX)
-        vs.ensure_index(index_name=OPENSEARCH_INDEX)
-        count_before = vs.count(index_name=OPENSEARCH_INDEX)
+        try:
+            queued = enqueue_sop_ingest(saved_path, OPENSEARCH_INDEX)
+        except (redis_lib.RedisError, OSError) as exc:
+            logger.error(
+                "Upload gagal: Redis antrian tidak terjangkau (%s).",
+                type(exc).__name__,
+            )
+            if not existed_before and os.path.exists(saved_path):
+                try:
+                    os.remove(saved_path)
+                except OSError:
+                    pass
+            raise HTTPException(
+                status_code=503,
+                detail=(
+                    "Layanan antrian (Redis) sedang tidak tersedia. "
+                    "Upload dokumen tidak dapat diproses saat ini; coba lagi setelah Redis aktif."
+                ),
+            )
 
-        failed_rows: List[dict] = []
-        chunks_ingested = ingest_knowledge_base(
-            file_path=saved_path,
-            vector_store=vs,
-            base_url=OLLAMA_BASE_URL,
-            embed_model=EMBED_MODEL,
-            index_name=OPENSEARCH_INDEX,
-            errors=failed_rows,
+        job_id = queued["job_id"]
+        log_audit(
+            user_id=user["user_id"],
+            role=user["role"],
+            pertanyaan=f"POST /api/upload ({safe_filename})",
+            tool_dipanggil="upload:document",
+            akses_diizinkan=True,
+            ringkasan_data_diakses=f"queued sop file={safe_filename}, job_id={job_id}",
         )
-        count_after = vs.count(index_name=OPENSEARCH_INDEX)
-        documents_ingested = 1 if chunks_ingested > 0 else 0
-
         return UploadResponse(
-            status="success" if chunks_ingested > 0 else "partial_or_empty",
+            status="queued",
             filename=safe_filename,
             saved_path=saved_path,
             file_type="sop",
             index_name=OPENSEARCH_INDEX,
-            documents_ingested=documents_ingested,
-            chunks_ingested=chunks_ingested,
-            index_count_before=count_before,
-            index_count_after=count_after,
-            doc_id_prefix=None,
-            failed_rows=failed_rows,
+            job_id=job_id,
+            message=(
+                f"Dokumen '{safe_filename}' berhasil diunggah dan sedang diproses di background "
+                f"(job {job_id}). Pantau progres di /api/upload/status/{job_id}."
+            ),
         )
 
-    # CSV upload
+    # CSV upload: validasi header cepat sebelum enqueue ke worker
     from ingest import (
         REQUIRED_CSV_COLUMNS,
-        ingest_csv_to_opensearch,
         validate_csv_columns,
     )
 
@@ -2305,7 +2621,7 @@ async def upload_file(http_request: Request, file: UploadFile = File(...)):
     with open(saved_path, "wb") as out_f:
         out_f.write(content)
 
-    # Validasi header CSV sebelum ingest
+    # Validasi header CSV sebelum enqueue
     try:
         missing_cols = validate_csv_columns(saved_path)
     except Exception as e:
@@ -2327,35 +2643,66 @@ async def upload_file(http_request: Request, file: UploadFile = File(...)):
             ),
         )
 
-    vs = VectorStore(base_url=OPENSEARCH_BASE_URL, index_name=OPENSEARCH_SOCIAL_INDEX)
-    vs.ensure_index(index_name=OPENSEARCH_SOCIAL_INDEX)
-    count_before = vs.count(index_name=OPENSEARCH_SOCIAL_INDEX)
-
     doc_id_prefix = f"comment-{slug}-{timestamp_tag}"
-    report: dict = {}
-    ingest_csv_to_opensearch(
-        csv_path=saved_path,
-        index_name=OPENSEARCH_SOCIAL_INDEX,
-        base_url=OPENSEARCH_BASE_URL,
-        ollama_url=OLLAMA_BASE_URL,
-        doc_id_prefix=doc_id_prefix,
-        report=report,
-    )
-    count_after = vs.count(index_name=OPENSEARCH_SOCIAL_INDEX)
+    try:
+        queued = enqueue_csv_ingest(saved_path, OPENSEARCH_SOCIAL_INDEX, doc_id_prefix)
+    except (redis_lib.RedisError, OSError) as exc:
+        logger.error(
+            "Upload CSV gagal: Redis antrian tidak terjangkau (%s).",
+            type(exc).__name__,
+        )
+        if os.path.exists(saved_path):
+            try:
+                os.remove(saved_path)
+            except OSError:
+                pass
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "Layanan antrian (Redis) sedang tidak tersedia. "
+                "Upload CSV tidak dapat diproses saat ini; coba lagi setelah Redis aktif."
+            ),
+        )
 
+    job_id = queued["job_id"]
+    log_audit(
+        user_id=user["user_id"],
+        role=user["role"],
+        pertanyaan=f"POST /api/upload ({safe_filename})",
+        tool_dipanggil="upload:document",
+        akses_diizinkan=True,
+        ringkasan_data_diakses=f"queued csv file={safe_filename}, job_id={job_id}",
+    )
     return UploadResponse(
-        status="success" if report.get("chunks_ingested", 0) > 0 else "partial_or_empty",
+        status="queued",
         filename=safe_filename,
         saved_path=saved_path,
         file_type="csv",
         index_name=OPENSEARCH_SOCIAL_INDEX,
-        documents_ingested=int(report.get("documents_ingested", 0)),
-        chunks_ingested=int(report.get("chunks_ingested", 0)),
-        index_count_before=count_before,
-        index_count_after=count_after,
         doc_id_prefix=doc_id_prefix,
-        failed_rows=report.get("failed_rows", []),
+        job_id=job_id,
+        message=(
+            f"Dataset '{safe_filename}' berhasil diunggah dan sedang diproses di background "
+            f"(job {job_id}). Pantau progres di /api/upload/status/{job_id}."
+        ),
     )
+
+
+@app.get("/api/upload/status/{job_id}", tags=["Upload"])
+async def upload_job_status(http_request: Request, job_id: str):
+    """Periksa status job ingest background berdasarkan ``job_id``."""
+    _require_authenticated_api(http_request)
+    try:
+        status_info = get_ingest_job_status(job_id)
+    except (redis_lib.RedisError, OSError) as exc:
+        logger.warning("Cek status job gagal: Redis tidak terjangkau (%s).", type(exc).__name__)
+        raise HTTPException(
+            status_code=503,
+            detail="Layanan antrian (Redis) sedang tidak tersedia. Status job tidak dapat diperiksa saat ini.",
+        )
+    if status_info is None:
+        raise HTTPException(status_code=404, detail=f"Job ingest '{job_id}' tidak ditemukan.")
+    return status_info
 
 
 # ---------------------------------------------------------------------------
@@ -2451,10 +2798,10 @@ async def list_documents(http_request: Request):
 async def delete_document(http_request: Request, name: str):
     """Hapus satu dokumen dari knowledge base: chunk di index + file-nya.
 
-    SOP inti ditolak (403). Hanya file di dalam folder knowledge-base
-    yang boleh dihapus (basename saja, anti path traversal).
+    SOP inti ditolak (403). Hanya Supervisor Insiden yang diizinkan (RBAC M27).
+    Hanya file di dalam folder knowledge-base yang boleh dihapus (anti path traversal).
     """
-    _require_authenticated_api(http_request)
+    user = _require_data_ops_writer(http_request, f"documents:delete:{name}")
     safe_name = os.path.basename(name or "")
     if not safe_name or safe_name != name:
         raise HTTPException(status_code=400, detail="Nama dokumen tidak valid.")
@@ -2504,9 +2851,20 @@ async def delete_document(http_request: Request, name: str):
         file_path.unlink(missing_ok=True)
         file_removed = True
 
+    cache_invalidated = invalidate_answer_cache()
+    log_audit(
+        user_id=user["user_id"],
+        role=user["role"],
+        pertanyaan=f"DELETE /api/documents/{safe_name}",
+        tool_dipanggil="documents:delete",
+        akses_diizinkan=True,
+        ringkasan_data_diakses=(
+            f"deleted {safe_name} ({len(doc_ids)} chunk, cache_invalidated={cache_invalidated})"
+        ),
+    )
     logger.info(
-        "Dokumen knowledge base dihapus: %s (%d chunk, file_removed=%s)",
-        safe_name, len(doc_ids), file_removed,
+        "Dokumen knowledge base dihapus: %s (%d chunk, file_removed=%s, cache_invalidated=%d)",
+        safe_name, len(doc_ids), file_removed, cache_invalidated,
     )
     return {
         "status": "deleted",
@@ -2514,6 +2872,7 @@ async def delete_document(http_request: Request, name: str):
         "chunks_deleted": len(doc_ids),
         "file_removed": file_removed,
         "knowledge_base_chunks": vs.count(index_name=OPENSEARCH_INDEX),
+        "cache_invalidated": cache_invalidated,
     }
 
 
@@ -3232,6 +3591,7 @@ async def add_insiden(
 ):
     """Tambah insiden lewat form (tulis via role writer, INSERT saja)."""
     user = _require_data_ops_writer(request, "data_operasional:add_insiden")
+    check_rate_limit(request, "data-operasional", user_id=user["user_id"], max_requests=RATE_LIMIT_DATA_OPS_MAX)
     if (
         topik not in INSIDEN_TOPIK
         or status_penanganan not in INSIDEN_STATUS
@@ -3257,6 +3617,7 @@ async def add_insiden(
             )
         conn.commit()
     total_komentar, negatif_komentar = fetch_komentar_stats()
+    invalidate_answer_cache()
     log_audit(
         user_id=user["user_id"],
         role=user["role"],
@@ -3290,6 +3651,7 @@ async def add_komentar(
 ):
     """Tambah komentar terklasifikasi lewat form (tulis via role writer)."""
     user = _require_data_ops_writer(request, "data_operasional:add_komentar")
+    check_rate_limit(request, "data-operasional", user_id=user["user_id"], max_requests=RATE_LIMIT_DATA_OPS_MAX)
     registered_topics = get_registered_topics("komentar")
     if topik not in registered_topics or sentimen not in SENTIMEN_VALUES:
         raise HTTPException(status_code=400, detail="Nilai topik/sentimen tidak valid")
@@ -3312,6 +3674,7 @@ async def add_komentar(
             )
         conn.commit()
     total_komentar, negatif_komentar = fetch_komentar_stats()
+    invalidate_answer_cache()
     log_audit(
         user_id=user["user_id"],
         role=user["role"],
@@ -3338,6 +3701,7 @@ async def add_komentar(
 async def update_insiden_endpoint(http_request: Request, insiden_id: int, payload: InsidenUpdateRequest):
     """Ubah baris insiden berdasarkan id (role sonar_writer, parameterized)."""
     user = _require_data_ops_writer(http_request, "data_operasional:update_insiden")
+    check_rate_limit(http_request, "data-operasional", user_id=user["user_id"], max_requests=RATE_LIMIT_DATA_OPS_MAX)
     if insiden_id <= 0:
         raise HTTPException(status_code=400, detail="ID insiden harus bilangan bulat positif")
     if (
@@ -3385,6 +3749,7 @@ async def update_insiden_endpoint(http_request: Request, insiden_id: int, payloa
     if not updated:
         raise HTTPException(status_code=404, detail=f"Insiden #{insiden_id} tidak ditemukan")
     updated["tanggal_kejadian"] = str(updated["tanggal_kejadian"])
+    invalidate_answer_cache()
     return {"status": "updated", "data": updated}
 
 
@@ -3392,6 +3757,7 @@ async def update_insiden_endpoint(http_request: Request, insiden_id: int, payloa
 async def delete_insiden_endpoint(http_request: Request, insiden_id: int):
     """Hapus baris insiden berdasarkan id (role sonar_writer, parameterized)."""
     user = _require_data_ops_writer(http_request, "data_operasional:delete_insiden")
+    check_rate_limit(http_request, "data-operasional", user_id=user["user_id"], max_requests=RATE_LIMIT_DATA_OPS_MAX)
     if insiden_id <= 0:
         raise HTTPException(status_code=400, detail="ID insiden harus bilangan bulat positif")
     with get_write_connection() as conn:
@@ -3406,6 +3772,7 @@ async def delete_insiden_endpoint(http_request: Request, insiden_id: int):
     if not deleted:
         raise HTTPException(status_code=404, detail=f"Insiden #{insiden_id} tidak ditemukan")
     deleted["tanggal_kejadian"] = str(deleted["tanggal_kejadian"])
+    invalidate_answer_cache()
     return {"status": "deleted", "data": deleted}
 
 
@@ -3413,6 +3780,7 @@ async def delete_insiden_endpoint(http_request: Request, insiden_id: int):
 async def update_komentar_endpoint(http_request: Request, komentar_id: int, payload: KomentarUpdateRequest):
     """Ubah baris komentar terklasifikasi berdasarkan id (role sonar_writer, parameterized)."""
     user = _require_data_ops_writer(http_request, "data_operasional:update_komentar")
+    check_rate_limit(http_request, "data-operasional", user_id=user["user_id"], max_requests=RATE_LIMIT_DATA_OPS_MAX)
     if komentar_id <= 0:
         raise HTTPException(status_code=400, detail="ID komentar harus bilangan bulat positif")
     registered_topics = get_registered_topics("komentar")
@@ -3456,6 +3824,7 @@ async def update_komentar_endpoint(http_request: Request, komentar_id: int, payl
     if not updated:
         raise HTTPException(status_code=404, detail=f"Komentar #{komentar_id} tidak ditemukan")
     updated["tanggal"] = str(updated["tanggal"])
+    invalidate_answer_cache()
     return {"status": "updated", "data": updated}
 
 
@@ -3463,6 +3832,7 @@ async def update_komentar_endpoint(http_request: Request, komentar_id: int, payl
 async def delete_komentar_endpoint(http_request: Request, komentar_id: int):
     """Hapus baris komentar terklasifikasi berdasarkan id (role sonar_writer, parameterized)."""
     user = _require_data_ops_writer(http_request, "data_operasional:delete_komentar")
+    check_rate_limit(http_request, "data-operasional", user_id=user["user_id"], max_requests=RATE_LIMIT_DATA_OPS_MAX)
     if komentar_id <= 0:
         raise HTTPException(status_code=400, detail="ID komentar harus bilangan bulat positif")
     with get_write_connection() as conn:
@@ -3477,6 +3847,7 @@ async def delete_komentar_endpoint(http_request: Request, komentar_id: int):
     if not deleted:
         raise HTTPException(status_code=404, detail=f"Komentar #{komentar_id} tidak ditemukan")
     deleted["tanggal"] = str(deleted["tanggal"])
+    invalidate_answer_cache()
     return {"status": "deleted", "data": deleted}
 
 
@@ -3488,6 +3859,7 @@ async def import_komentar_csv_endpoint(http_request: Request, file: UploadFile =
     ``id,timestamp,platform,username,comment,sentiment,topic`` (``likes`` opsional, di-drop).
     """
     user = _require_data_ops_writer(http_request, "data_operasional:csv_import")
+    check_rate_limit(http_request, "data-operasional", user_id=user["user_id"], max_requests=RATE_LIMIT_DATA_OPS_MAX)
     raw_filename = (file.filename or "").strip()
     safe_filename = Path(raw_filename.replace("\\", "/")).name
     if not safe_filename:
@@ -3570,6 +3942,8 @@ async def import_komentar_csv_endpoint(http_request: Request, file: UploadFile =
             f"total_after={result['total_rows_after']}"
         ),
     )
+
+    invalidate_answer_cache()
 
     return {
         "status": "ok",
